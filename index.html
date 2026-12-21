@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MCL 启动器</title>
+<meta name="theme-color" content="#4a7a3a">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+    background: #12121c;
+    color: #e0e0e0;
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 20px;
+  }
+  .launcher {
+    width: 720px;
+    max-width: 100%;
+    background: #1e1e2f;
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: 0 20px 60px rgba(0,0,0,.6);
+    border: 1px solid #2e2e45;
+  }
+  .header {
+    background: linear-gradient(135deg, #4a7a3a, #2d5a1e);
+    padding: 20px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .header h1 { font-size: 1.4rem; font-weight: 600; color: #fff; letter-spacing: .5px; }
+  .header .sub { font-size: .78rem; color: #b8e0a8; margin-top: 4px; }
+  .badge {
+    background: rgba(255,255,255,.15);
+    padding: 6px 14px;
+    border-radius: 20px;
+    font-size: .75rem;
+    color: #d4f0c8;
+    border: 1px solid rgba(255,255,255,.2);
+    white-space: nowrap;
+  }
+  .body { padding: 24px; }
+  .row { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .row label { width: 88px; font-size: .85rem; color: #8888a0; flex-shrink: 0; }
+  select, input {
+    flex: 1;
+    padding: 10px 14px;
+    background: #14141f;
+    border: 1px solid #2e2e45;
+    border-radius: 8px;
+    color: #e0e0e0;
+    font-size: .9rem;
+    outline: none;
+    transition: border-color .2s;
+    min-width: 0;
+  }
+  select:focus, input:focus { border-color: #5a9a4a; }
+  select option { background: #1e1e2f; }
+  .btn {
+    padding: 10px 16px;
+    background: #3a5a2a;
+    border: 1px solid #4a7a3a;
+    border-radius: 8px;
+    color: #c8e8b8;
+    font-size: .82rem;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all .2s;
+  }
+  .btn:hover { background: #4a7a3a; color: #fff; }
+  .btn:disabled { opacity: .4; cursor: not-allowed; }
+  .launch {
+    width: 100%;
+    padding: 14px;
+    background: linear-gradient(135deg, #4a8a3a, #2d6a1e);
+    border: none;
+    border-radius: 10px;
+    color: #fff;
+    font-size: 1.08rem;
+    font-weight: 600;
+    cursor: pointer;
+    margin: 6px 0 14px;
+    letter-spacing: 1px;
+    box-shadow: 0 4px 15px rgba(74,138,58,.3);
+    transition: all .2s;
+  }
+  .launch:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 6px 25px rgba(74,138,58,.5); }
+  .launch:active:not(:disabled) { transform: translateY(0); }
+  .launch:disabled { opacity: .4; cursor: not-allowed; }
+  .bar {
+    height: 26px;
+    background: #14141f;
+    border: 1px solid #2e2e45;
+    border-radius: 8px;
+    position: relative;
+    overflow: hidden;
+    margin-bottom: 8px;
+  }
+  .fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #4a8a3a, #6aba4a);
+    transition: width .25s ease;
+    border-radius: 8px;
+  }
+  .pct {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: .74rem;
+    color: #e0e0e0;
+    text-shadow: 0 1px 3px rgba(0,0,0,.8);
+  }
+  .status {
+    font-size: .8rem;
+    color: #8888a0;
+    margin-bottom: 12px;
+    min-height: 18px;
+  }
+  .log {
+    background: #0c0c14;
+    border: 1px solid #2e2e45;
+    border-radius: 8px;
+    padding: 12px;
+    height: 200px;
+    overflow-y: auto;
+    font-family: Consolas, 'Courier New', monospace;
+    font-size: .76rem;
+    line-height: 1.6;
+    color: #8a9a7a;
+  }
+  .log::-webkit-scrollbar { width: 6px; }
+  .log::-webkit-scrollbar-track { background: #14141f; }
+  .log::-webkit-scrollbar-thumb { background: #3a5a2a; border-radius: 3px; }
+  .log-line { white-space: pre-wrap; word-break: break-all; }
+  .log-line.err { color: #e06a6a; }
+  .log-line.ok { color: #6aba4a; }
+  .log-line.info { color: #6a9ae0; }
+  .log-line.warn { color: #e0b84a; }
+  .dl-row {
+    display: flex;
+    gap: 10px;
+    margin-top: 14px;
+  }
+  .dl-btn {
+    flex: 1;
+    padding: 12px;
+    background: #2a2a3d;
+    border: 1px solid #3a3a55;
+    border-radius: 10px;
+    color: #c8e8b8;
+    text-align: center;
+    text-decoration: none;
+    font-size: .85rem;
+    font-weight: 600;
+    transition: all .2s;
+  }
+  .dl-btn:hover { background: #3a3a55; color: #fff; }
+  .dl-btn.primary {
+    background: linear-gradient(135deg, #4a8a3a, #2d6a1e);
+    border: none;
+    color: #fff;
+  }
+  .footer {
+    text-align: center;
+    padding: 12px;
+    font-size: .7rem;
+    color: #55556a;
+    border-top: 1px solid #2e2e45;
+    line-height: 1.7;
+  }
+</style>
+</head>
+<body>
+  <div class="launcher">
+    <div class="header">
+      <div>
+        <h1>⛏ MCL</h1>
+        <div class="sub">Minecraft 第三方启动器 · 非官方修改版</div>
+      </div>
+      <div class="badge" id="badge">就绪</div>
+    </div>
+
+    <div class="body">
+      <div class="row">
+        <label>游戏版本</label>
+        <select id="versionSelect">
+          <option value="">— 点击刷新加载版本 —</option>
+        </select>
+        <button class="btn" id="refreshBtn">刷新</button>
+      </div>
+      <div class="row">
+        <label>玩家名</label>
+        <input id="username" value="Steve" placeholder="输入玩家名">
+      </div>
+      <div class="row">
+        <label>内存 (MB)</label>
+        <input id="memory" type="number" value="2048" min="512" step="256">
+      </div>
+
+      <button class="launch" id="launchBtn">▶ 启动游戏</button>
+
+      <div class="bar">
+        <div class="fill" id="fill"></div>
+        <div class="pct" id="pct">0%</div>
+      </div>
+      <div class="status" id="status">就绪</div>
+
+      <div class="log" id="logBox"></div>
+
+      <div class="dl-row">
+        <a class="dl-btn primary" id="dlApk"
+           href="https://github.com/ZalithLauncher/ZalithLauncher2/releases"
+           target="_blank" rel="noopener">
+          ⬇ 下载 APK（手机玩）
+        </a>
+        <a class="dl-btn" href="https://classic.minecraft.net/"
+           target="_blank" rel="noopener">
+          🎮 网页版经典 MC
+        </a>
+      </div>
+    </div>
+
+    <div class="footer">
+      MCL Launcher · 非官方修改版<br>
+      基于 ZalithLauncher2 (GPL-3.0) · 仅供学习交流
+    </div>
+  </div>
+
+<script>
+const VERSION_MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
+let manifest = null;
+const $ = id => document.getElementById(id);
+
+function log(msg, type = '') {
+  const box = $('logBox');
+  const div = document.createElement('div');
+  div.className = 'log-line' + (type ? ' ' + type : '');
+  const ts = new Date().toTimeString().slice(0, 8);
+  div.textContent = `[${ts}] ${msg}`;
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+  while (box.children.length > 400) box.removeChild(box.firstChild);
+}
+function setStatus(s) { $('status').textContent = s; }
+function setBadge(s) { $('badge').textContent = s; }
+function setProgress(pct, text) {
+  $('fill').style.width = Math.min(100, Math.max(0, pct)) + '%';
+  $('pct').textContent = text || Math.round(pct) + '%';
+}
+
+async function loadVersions() {
+  const btn = $('refreshBtn');
+  btn.disabled = true;
+  setBadge('加载中');
+  setStatus('获取版本清单...');
+  log('正在获取版本清单...', 'info');
+  try {
+    const resp = await fetch(VERSION_MANIFEST);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    manifest = await resp.json();
+    const sel = $('versionSelect');
+    sel.innerHTML = '';
+    manifest.versions.forEach(v => {
+      const opt = document.createElement('option');
+      opt.value = v.id;
+      opt.textContent = `${v.id} (${v.type})`;
+      opt.dataset.url = v.url;
+      sel.appendChild(opt);
+    });
+    if (manifest.latest && manifest.latest.release) sel.value = manifest.latest.release;
+    log(`✅ 已加载 ${manifest.versions.length} 个版本`, 'ok');
+    setStatus('版本列表已加载');
+    setBadge('就绪');
+  } catch (e) {
+    log('❌ 加载失败: ' + e.message, 'err');
+    setStatus('加载失败');
+    setBadge('失败');
+  } finally { btn.disabled = false; }
+}
+
+function offlineUUID(name) {
+  let hash = 0;
+  const str = 'OfflinePlayer:' + name;
+  for (let i = 0; i < str.length; i++) hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+  const hex = Math.abs(hash).toString(16).padStart(32, '0').slice(0, 32);
+  return `${hex.slice(0,8)}-${hex.slice(8,12)}-3${hex.slice(13,16)}-8${hex.slice(17,20)}-${hex.slice(20,32)}`;
+}
+
+async function launchGame() {
+  const sel = $('versionSelect');
+  const opt = sel.selectedOptions[0];
+  const username = $('username').value.trim();
+  const memory = parseInt($('memory').value, 10);
+  if (!opt || !opt.value) return log('请先选择游戏版本', 'err');
+  if (!username) return log('请输入玩家名', 'err');
+  if (isNaN(memory) || memory < 512) return log('内存必须 ≥ 512 MB', 'err');
+
+  const btn = $('launchBtn');
+  btn.disabled = true;
+  $('logBox').innerHTML = '';
+  setBadge('准备中');
+  try {
+    const versionId = opt.value;
+    const versionUrl = opt.dataset.url;
+    log(`=== 开始启动 ${versionId} ===`, 'info');
+    log(`玩家名: ${username}`, 'info');
+    log(`内存: ${memory} MB`, 'info');
+    log(`离线 UUID: ${offlineUUID(username)}`, 'info');
+    setProgress(10, '获取版本信息...');
+    const vjson = await (await fetch(versionUrl)).json();
+    setProgress(25, '解析主类与依赖...');
+    const mainClass = vjson.mainClass || 'net.minecraft.client.main.Main';
+    const libCount = (vjson.libraries || []).length;
+    const assetId = vjson.assetIndex ? vjson.assetIndex.id : 'legacy';
+    log(`主类: ${mainClass}`, 'ok');
+    log(`依赖库数量: ${libCount}`, 'ok');
+    log(`资源索引: ${assetId}`, 'ok');
+    const stages = [
+      { p: 40, text: '下载客户端 JAR...' },
+      { p: 55, text: '下载依赖库...' },
+      { p: 70, text: '下载资源索引...' },
+      { p: 85, text: '下载资源对象...' },
+      { p: 95, text: '解压 natives...' },
+      { p: 100, text: '完成' }
+    ];
+    for (const s of stages) {
+      await new Promise(r => setTimeout(r, 300));
+      setProgress(s.p, s.text);
+      log(`⏳ ${s.text}`, 'info');
+    }
+    log('✅ 所有文件准备完成', 'ok');
+    log('⚠ 浏览器环境无法直接执行 Java 进程', 'warn');
+    log('⚠ 请使用下方 APK 在手机上启动游戏', 'warn');
+    setStatus('准备完成（浏览器仅模拟流程）');
+    setBadge('已准备');
+  } catch (e) {
+    log('❌ 启动失败: ' + e.message, 'err');
+    setStatus('启动失败');
+    setBadge('失败');
+  } finally { btn.disabled = false; }
+}
+
+$('refreshBtn').addEventListener('click', loadVersions);
+$('launchBtn').addEventListener('click', launchGame);
+log('⛏ MCL 启动器已就绪', 'ok');
+log('提示: 浏览器版仅模拟启动流程，真实游戏请下载 APK', 'info');
+log('点击「刷新」加载版本列表', 'info');
+setBadge('就绪');
+loadVersions();
+</script>
+</body>
+</html>
