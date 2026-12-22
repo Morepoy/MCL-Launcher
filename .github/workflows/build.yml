@@ -88,8 +88,8 @@ jobs:
                   applicationId = "com.mcl.launcher"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 3
-                  versionName = "0.0.3"
+                  versionCode = 5
+                  versionName = "0.0.5"
               }
 
               buildTypes {
@@ -176,7 +176,16 @@ jobs:
           import androidx.compose.ui.text.style.TextOverflow
           import androidx.compose.ui.unit.dp
           import androidx.compose.ui.unit.sp
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
           import java.security.MessageDigest
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
 
           private val MossGreen = Color(0xFF6ABA4A)
           private val MossDark = Color(0xFF2D6A1E)
@@ -185,6 +194,9 @@ jobs:
           private val CardDark = Color(0xFF1E1E2F)
           private val BorderDark = Color(0xFF2E2E45)
           private val TextDim = Color(0xFF8888A0)
+
+          private const val MANIFEST_URL =
+              "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 
           private val MCLColors = darkColorScheme(
               primary = MossGreen,
@@ -201,8 +213,9 @@ jobs:
 
           data class McVersion(
               val id: String,
-              val type: String = "原版",
-              val installed: Boolean = false
+              val type: String = "release",
+              val url: String = "",
+              val releaseTime: String = ""
           )
 
           enum class MclPage(val title: String) {
@@ -232,25 +245,115 @@ jobs:
               return "${hex.substring(0,8)}-${hex.substring(8,12)}-${hex.substring(12,16)}-${hex.substring(16,20)}-${hex.substring(20,32)}"
           }
 
+          private fun typeLabel(type: String): String = when (type) {
+              "release" -> "正式版"
+              "snapshot" -> "快照"
+              "old_beta" -> "远古 Beta"
+              "old_alpha" -> "远古 Alpha"
+              else -> type.ifBlank { "未知" }
+          }
+
+          private fun nowTime(): String =
+              SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+
+          private suspend fun fetchMojangManifest(): Result<Pair<String?, List<McVersion>>> =
+              withContext(Dispatchers.IO) {
+                  runCatching {
+                      val conn = (URL(MANIFEST_URL).openConnection() as HttpURLConnection).apply {
+                          connectTimeout = 15000
+                          readTimeout = 20000
+                          setRequestProperty("User-Agent", "MCL-Android/0.0.5")
+                      }
+                      try {
+                          val code = conn.responseCode
+                          if (code !in 200..299) throw RuntimeException("HTTP $code")
+                          val text = conn.inputStream.bufferedReader().use { it.readText() }
+                          val root = JSONObject(text)
+                          val latestRelease = root.optJSONObject("latest")?.optString("release")
+                          val arr = root.optJSONArray("versions")
+                              ?: throw RuntimeException("清单缺少 versions 字段")
+                          val list = ArrayList<McVersion>(arr.length())
+                          for (i in 0 until arr.length()) {
+                              val o = arr.getJSONObject(i)
+                              list.add(
+                                  McVersion(
+                                      id = o.optString("id"),
+                                      type = o.optString("type", "release"),
+                                      url = o.optString("url"),
+                                      releaseTime = o.optString("releaseTime")
+                                  )
+                              )
+                          }
+                          if (list.isEmpty()) throw RuntimeException("版本列表为空")
+                          latestRelease to list
+                      } finally {
+                          conn.disconnect()
+                      }
+                  }
+              }
+
           @Composable
           fun MCLApp() {
+              val scope = rememberCoroutineScope()
               var page by remember { mutableStateOf(MclPage.LAUNCH) }
-              val versions = remember {
-                  mutableStateListOf(
-                      McVersion("1.21.4", "原版 · 最新", true),
-                      McVersion("1.20.1", "原版 · 稳定", true),
-                      McVersion("1.19.2", "原版", false),
-                      McVersion("1.18.2", "原版", false),
-                      McVersion("1.16.5", "原版", false),
-                      McVersion("1.12.2", "原版", false),
-                      McVersion("1.8.9", "原版 · PvP", false),
-                      McVersion("1.20.1-Fabric", "Fabric 占位", false)
-                  )
-              }
-              var selectedVersion by remember { mutableStateOf(versions.first()) }
+              val versions = remember { mutableStateListOf<McVersion>() }
+              var selectedVersion by remember { mutableStateOf(McVersion("1.21.4", "release")) }
+              var latestReleaseId by remember { mutableStateOf<String?>(null) }
+              var loadingVersions by remember { mutableStateOf(false) }
+              var versionError by remember { mutableStateOf<String?>(null) }
+              var versionFilter by remember { mutableStateOf("all") }
               var username by remember { mutableStateOf("Steve") }
               var memoryMb by remember { mutableIntStateOf(2048) }
               val logs = remember { mutableStateListOf<String>() }
+
+              fun addLog(msg: String) {
+                  logs.add("[${nowTime()}] $msg")
+                  while (logs.size > 200) logs.removeAt(0)
+              }
+
+              fun refreshVersions(manual: Boolean = false) {
+                  if (loadingVersions) return
+                  loadingVersions = true
+                  versionError = null
+                  addLog(if (manual) "手动刷新 Mojang 版本清单..." else "正在拉取 Mojang 官方版本清单...")
+                  scope.launch {
+                      val result = fetchMojangManifest()
+                      result.onSuccess { (latestRel, list) ->
+                          versions.clear()
+                          versions.addAll(list)
+                          latestReleaseId = latestRel
+                          val currentId = selectedVersion.id
+                          selectedVersion = list.firstOrNull { it.id == currentId }
+                              ?: list.firstOrNull { it.id == latestRel }
+                              ?: list.first()
+                          loadingVersions = false
+                          addLog("✅ 版本列表已更新：共 ${list.size} 个版本")
+                          addLog("最新正式版：${latestRel ?: "未知"}，当前选中：${selectedVersion.id}")
+                      }.onFailure { e ->
+                          loadingVersions = false
+                          versionError = e.message ?: "网络请求失败"
+                          addLog("❌ 拉取版本清单失败：${e.message}")
+                          if (versions.isEmpty()) {
+                              val fallback = listOf(
+                                  McVersion("1.21.4", "release", "", "离线回退"),
+                                  McVersion("1.20.1", "release", "", "离线回退"),
+                                  McVersion("1.19.2", "release", "", "离线回退"),
+                                  McVersion("1.18.2", "release", "", "离线回退"),
+                                  McVersion("1.16.5", "release", "", "离线回退"),
+                                  McVersion("1.12.2", "release", "", "离线回退"),
+                                  McVersion("1.8.9", "release", "", "离线回退")
+                              )
+                              versions.addAll(fallback)
+                              selectedVersion = fallback.first()
+                              addLog("⚠ 已载入离线回退版本列表")
+                          }
+                      }
+                  }
+              }
+
+              LaunchedEffect(Unit) {
+                  refreshVersions(false)
+              }
 
               Row(
                   modifier = Modifier
@@ -262,14 +365,16 @@ jobs:
                       page = page,
                       onPageChange = { page = it },
                       username = username,
-                      selectedVersion = selectedVersion.id
+                      selectedVersion = selectedVersion.id,
+                      loading = loadingVersions,
+                      versionCount = versions.size
                   )
 
                   Box(
                       modifier = Modifier
                           .weight(1f)
                           .fillMaxHeight()
-                          .padding(horizontal = 16.dp, vertical = 12.dp)
+                          .padding(horizontal = 12.dp, vertical = 8.dp)
                   ) {
                       when (page) {
                           MclPage.LAUNCH -> LandscapeHome(
@@ -277,22 +382,37 @@ jobs:
                               username = username,
                               memoryMb = memoryMb,
                               logs = logs,
+                              loading = loadingVersions,
+                              error = versionError,
+                              latestReleaseId = latestReleaseId,
+                              versionCount = versions.size,
                               onLaunch = {
                                   logs.clear()
-                                  logs.add("=== 开始启动 ${selectedVersion.id} ===")
-                                  logs.add("账户: $username (离线)")
-                                  logs.add("UUID: ${offlineUuid(username)}")
-                                  logs.add("内存: $memoryMb MB")
-                                  logs.add("⚠ 0.0.3 为横屏 UI 骨架，下一步接入真实下载与启动核心")
+                                  addLog("=== 开始启动 ${selectedVersion.id} ===")
+                                  addLog("类型: ${typeLabel(selectedVersion.type)}")
+                                  if (selectedVersion.url.isNotBlank()) {
+                                      addLog("清单 URL: ${selectedVersion.url.take(52)}...")
+                                  }
+                                  addLog("账户: $username (离线)")
+                                  addLog("UUID: ${offlineUuid(username)}")
+                                  addLog("内存: $memoryMb MB")
+                                  addLog("⚠ 0.0.5 已完成版本清单与横屏适配，下一步接入下载器")
                               },
-                              onGoVersions = { page = MclPage.VERSIONS }
+                              onGoVersions = { page = MclPage.VERSIONS },
+                              onRefreshVersions = { refreshVersions(true) }
                           )
 
                           MclPage.VERSIONS -> LandscapeVersions(
                               versions = versions,
                               selected = selectedVersion,
+                              loading = loadingVersions,
+                              error = versionError,
+                              filter = versionFilter,
+                              onFilterChange = { versionFilter = it },
+                              onRefresh = { refreshVersions(true) },
                               onSelect = {
                                   selectedVersion = it
+                                  addLog("已选择版本：${it.id}（${typeLabel(it.type)}）")
                                   page = MclPage.LAUNCH
                               }
                           )
@@ -316,30 +436,32 @@ jobs:
               page: MclPage,
               onPageChange: (MclPage) -> Unit,
               username: String,
-              selectedVersion: String
+              selectedVersion: String,
+              loading: Boolean,
+              versionCount: Int
           ) {
               Column(
                   modifier = Modifier
-                      .width(190.dp)
+                      .width(176.dp)
                       .fillMaxHeight()
                       .background(SideDark)
                       .border(width = 1.dp, color = BorderDark)
-                      .padding(14.dp),
-                  verticalArrangement = Arrangement.spacedBy(10.dp)
+                      .padding(horizontal = 10.dp, vertical = 10.dp),
+                  verticalArrangement = Arrangement.spacedBy(6.dp)
               ) {
                   Row(verticalAlignment = Alignment.CenterVertically) {
                       Box(
                           modifier = Modifier
-                              .size(40.dp)
-                              .background(MossDark, RoundedCornerShape(10.dp)),
+                              .size(32.dp)
+                              .background(MossDark, RoundedCornerShape(8.dp)),
                           contentAlignment = Alignment.Center
                       ) {
-                          Text("M", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                          Text("M", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                       }
-                      Spacer(Modifier.width(10.dp))
+                      Spacer(Modifier.width(8.dp))
                       Column {
-                          Text("MCL", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Color.White)
-                          Text("横屏启动器 v0.0.3", fontSize = 10.sp, color = TextDim)
+                          Text("MCL", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color.White)
+                          Text("横屏 v0.0.5", fontSize = 9.sp, color = TextDim)
                       }
                   }
 
@@ -348,84 +470,88 @@ jobs:
                   Column(
                       modifier = Modifier
                           .fillMaxWidth()
-                          .background(CardDark, RoundedCornerShape(10.dp))
-                          .padding(10.dp)
+                          .background(CardDark, RoundedCornerShape(8.dp))
+                          .padding(horizontal = 8.dp, vertical = 6.dp),
+                      verticalArrangement = Arrangement.spacedBy(4.dp)
                   ) {
-                      Text("当前账户", fontSize = 10.sp, color = TextDim)
-                      Spacer(Modifier.height(4.dp))
                       Row(verticalAlignment = Alignment.CenterVertically) {
                           Box(
                               modifier = Modifier
-                                  .size(28.dp)
-                                  .background(MossGreen, RoundedCornerShape(6.dp)),
+                                  .size(22.dp)
+                                  .background(MossGreen, RoundedCornerShape(5.dp)),
                               contentAlignment = Alignment.Center
                           ) {
-                              Text(username.take(1).ifBlank { "S" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                              Text(username.take(1).ifBlank { "S" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                           }
-                          Spacer(Modifier.width(8.dp))
+                          Spacer(Modifier.width(6.dp))
                           Column(Modifier.weight(1f)) {
-                              Text(username.ifBlank { "Steve" }, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                              Text("离线模式", fontSize = 10.sp, color = TextDim)
+                              Text(username.ifBlank { "Steve" }, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                              Text("离线模式", fontSize = 9.sp, color = TextDim)
                           }
                       }
-                      Spacer(Modifier.height(8.dp))
                       Row(
                           modifier = Modifier
                               .fillMaxWidth()
-                              .background(BorderDark, RoundedCornerShape(6.dp))
-                              .padding(horizontal = 8.dp, vertical = 5.dp),
+                              .background(BorderDark, RoundedCornerShape(5.dp))
+                              .padding(horizontal = 6.dp, vertical = 3.dp),
                           verticalAlignment = Alignment.CenterVertically
                       ) {
-                          Icon(Icons.Default.Layers, null, Modifier.size(13.dp), tint = MossGreen)
-                          Spacer(Modifier.width(5.dp))
-                          Text(selectedVersion, fontSize = 11.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                          Icon(Icons.Default.Layers, null, Modifier.size(12.dp), tint = MossGreen)
+                          Spacer(Modifier.width(4.dp))
+                          Text(selectedVersion, fontSize = 10.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                       }
+                      Text(
+                          if (loading) "同步清单中..." else "已缓存 $versionCount 个版本",
+                          fontSize = 8.sp,
+                          color = if (loading) MossGreen else TextDim
+                      )
                   }
 
-                  Spacer(Modifier.height(2.dp))
-
-                  MclPage.values().forEach { item ->
-                      val active = page == item
-                      val icon = when (item) {
-                          MclPage.LAUNCH -> Icons.Default.PlayArrow
-                          MclPage.VERSIONS -> Icons.Default.Layers
-                          MclPage.ACCOUNT -> Icons.Default.Person
-                          MclPage.SETTINGS -> Icons.Default.Settings
-                      }
-                      Row(
-                          modifier = Modifier
-                              .fillMaxWidth()
-                              .background(
-                                  if (active) MossDark else Color.Transparent,
-                                  RoundedCornerShape(10.dp)
+                  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                      MclPage.values().forEach { item ->
+                          val active = page == item
+                          val icon = when (item) {
+                              MclPage.LAUNCH -> Icons.Default.PlayArrow
+                              MclPage.VERSIONS -> Icons.Default.Layers
+                              MclPage.ACCOUNT -> Icons.Default.Person
+                              MclPage.SETTINGS -> Icons.Default.Settings
+                          }
+                          Row(
+                              modifier = Modifier
+                                  .fillMaxWidth()
+                                  .height(34.dp)
+                                  .background(
+                                      if (active) MossDark else Color.Transparent,
+                                      RoundedCornerShape(8.dp)
+                                  )
+                                  .clickable { onPageChange(item) }
+                                  .padding(horizontal = 10.dp),
+                              verticalAlignment = Alignment.CenterVertically
+                          ) {
+                              Icon(
+                                  icon,
+                                  contentDescription = item.title,
+                                  tint = if (active) Color.White else TextDim,
+                                  modifier = Modifier.size(16.dp)
                               )
-                              .clickable { onPageChange(item) }
-                              .padding(horizontal = 12.dp, vertical = 10.dp),
-                          verticalAlignment = Alignment.CenterVertically
-                      ) {
-                          Icon(
-                              icon,
-                              contentDescription = item.title,
-                              tint = if (active) Color.White else TextDim,
-                              modifier = Modifier.size(18.dp)
-                          )
-                          Spacer(Modifier.width(10.dp))
-                          Text(
-                              item.title,
-                              fontSize = 13.sp,
-                              color = if (active) Color.White else Color(0xFFCCCCDD),
-                              fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
-                          )
+                              Spacer(Modifier.width(8.dp))
+                              Text(
+                                  item.title,
+                                  fontSize = 12.sp,
+                                  color = if (active) Color.White else Color(0xFFCCCCDD),
+                                  fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                              )
+                          }
                       }
                   }
 
                   Spacer(Modifier.weight(1f))
 
                   Text(
-                      "非官方修改版 · 仅供测试\nUI 参考 zL2 横屏布局",
-                      fontSize = 9.sp,
-                      lineHeight = 13.sp,
-                      color = TextDim
+                      "非官方修改版 · 仅供测试",
+                      fontSize = 8.sp,
+                      color = TextDim,
+                      maxLines = 1
                   )
               }
           }
@@ -436,12 +562,17 @@ jobs:
               username: String,
               memoryMb: Int,
               logs: List<String>,
+              loading: Boolean,
+              error: String?,
+              latestReleaseId: String?,
+              versionCount: Int,
               onLaunch: () -> Unit,
-              onGoVersions: () -> Unit
+              onGoVersions: () -> Unit,
+              onRefreshVersions: () -> Unit
           ) {
               Column(
                   modifier = Modifier.fillMaxSize(),
-                  verticalArrangement = Arrangement.spacedBy(12.dp)
+                  verticalArrangement = Arrangement.spacedBy(8.dp)
               ) {
                   Row(
                       modifier = Modifier.fillMaxWidth(),
@@ -449,48 +580,55 @@ jobs:
                       verticalAlignment = Alignment.CenterVertically
                   ) {
                       Column {
-                          Text("启动游戏", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                          Text("选择版本并进入世界", fontSize = 11.sp, color = TextDim)
+                          Text("启动游戏", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                          Text("Mojang 版本清单已接入 · 选择版本并进入", fontSize = 10.sp, color = TextDim)
                       }
-                      AssistChip(
-                          onClick = onGoVersions,
-                          label = { Text("切换版本 · ${selectedVersion.id}", fontSize = 11.sp) },
-                          leadingIcon = { Icon(Icons.Default.Layers, null, Modifier.size(15.dp)) }
-                      )
+                      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                          AssistChip(
+                              onClick = onRefreshVersions,
+                              label = { Text(if (loading) "同步中..." else "刷新清单", fontSize = 10.sp) },
+                              leadingIcon = { Icon(Icons.Default.Refresh, null, Modifier.size(14.dp)) }
+                          )
+                          AssistChip(
+                              onClick = onGoVersions,
+                              label = { Text("版本 · ${selectedVersion.id}", fontSize = 10.sp) },
+                              leadingIcon = { Icon(Icons.Default.Layers, null, Modifier.size(14.dp)) }
+                          )
+                      }
                   }
 
                   Row(
                       modifier = Modifier
                           .fillMaxWidth()
-                          .weight(1.15f),
-                      horizontalArrangement = Arrangement.spacedBy(12.dp)
+                          .weight(1f),
+                      horizontalArrangement = Arrangement.spacedBy(10.dp)
                   ) {
                       ElevatedCard(
                           modifier = Modifier
-                              .weight(1.1f)
+                              .weight(1.15f)
                               .fillMaxHeight(),
                           colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
                       ) {
                           Column(
                               modifier = Modifier
                                   .fillMaxSize()
-                                  .padding(16.dp),
+                                  .padding(12.dp),
                               verticalArrangement = Arrangement.SpaceBetween
                           ) {
-                              Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                              Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                   Row(verticalAlignment = Alignment.CenterVertically) {
                                       Box(
                                           modifier = Modifier
-                                              .size(42.dp)
-                                              .background(MossDark, RoundedCornerShape(10.dp)),
+                                              .size(34.dp)
+                                              .background(MossDark, RoundedCornerShape(8.dp)),
                                           contentAlignment = Alignment.Center
                                       ) {
-                                          Text("M", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                                          Text("M", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                                       }
-                                      Spacer(Modifier.width(10.dp))
+                                      Spacer(Modifier.width(8.dp))
                                       Column {
-                                          Text(username, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                          Text("离线账户 · 无需正版验证", fontSize = 11.sp, color = TextDim)
+                                          Text(username, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                          Text("离线账户 · 无需正版验证", fontSize = 10.sp, color = TextDim)
                                       }
                                   }
 
@@ -504,41 +642,46 @@ jobs:
                                   onClick = onLaunch,
                                   modifier = Modifier
                                       .fillMaxWidth()
-                                      .height(52.dp),
-                                  shape = RoundedCornerShape(12.dp),
-                                  colors = ButtonDefaults.buttonColors(containerColor = MossGreen)
+                                      .height(44.dp),
+                                  shape = RoundedCornerShape(10.dp),
+                                  colors = ButtonDefaults.buttonColors(containerColor = MossGreen),
+                                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                               ) {
-                                  Icon(Icons.Default.PlayArrow, null)
-                                  Spacer(Modifier.width(8.dp))
-                                  Text("启动游戏", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                  Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
+                                  Spacer(Modifier.width(6.dp))
+                                  Text("启动游戏", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                               }
                           }
                       }
 
                       ElevatedCard(
                           modifier = Modifier
-                              .weight(0.9f)
+                              .weight(0.85f)
                               .fillMaxHeight(),
                           colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
                       ) {
                           Column(
                               modifier = Modifier
                                   .fillMaxSize()
-                                  .padding(16.dp),
-                              verticalArrangement = Arrangement.spacedBy(10.dp)
+                                  .padding(12.dp),
+                              verticalArrangement = Arrangement.spacedBy(6.dp)
                           ) {
-                              Text("运行状态", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                              Text("运行状态", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                               HorizontalDivider(color = BorderDark)
                               StatusRow("当前版本", selectedVersion.id)
-                              StatusRow("账户 UUID", offlineUuid(username).take(18) + "...")
-                              StatusRow("启动核心", "待接入 (0.0.4+)")
-                              StatusRow("渲染器", "后续支持 MobileGlues")
+                              StatusRow("版本类型", typeLabel(selectedVersion.type))
+                              StatusRow("清单总数", "$versionCount 个")
+                              StatusRow("最新正式版", latestReleaseId ?: "同步中")
+                              StatusRow("网络状态", if (loading) "正在拉取" else if (error != null) "离线/失败" else "已连接")
                               Spacer(Modifier.weight(1f))
                               Text(
-                                  "提示：当前为横屏 UI 骨架版，点击启动会输出模拟日志，真正启动将在后续版本接入 JRE/JNI。",
-                                  fontSize = 10.sp,
-                                  lineHeight = 15.sp,
-                                  color = TextDim
+                                  error?.let { "提示：$it（已回退离线列表）" }
+                                      ?: "0.0.5 已适配横屏矮高度，下一步 0.0.6 接入真实文件下载器。",
+                                  fontSize = 9.sp,
+                                  lineHeight = 13.sp,
+                                  color = if (error != null) Color(0xFFE0B84A) else TextDim,
+                                  maxLines = 2,
+                                  overflow = TextOverflow.Ellipsis
                               )
                           }
                       }
@@ -547,37 +690,37 @@ jobs:
                   ElevatedCard(
                       modifier = Modifier
                           .fillMaxWidth()
-                          .weight(0.85f),
+                          .weight(0.55f),
                       colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFF0C0C14))
                   ) {
-                      Column(Modifier.fillMaxSize().padding(12.dp)) {
+                      Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)) {
                           Row(
                               modifier = Modifier.fillMaxWidth(),
                               horizontalArrangement = Arrangement.SpaceBetween
                           ) {
-                              Text("运行日志", fontSize = 11.sp, color = TextDim)
-                              Text("共 ${logs.size} 条", fontSize = 10.sp, color = TextDim)
+                              Text("运行日志", fontSize = 10.sp, color = TextDim)
+                              Text("共 ${logs.size} 条", fontSize = 9.sp, color = TextDim)
                           }
-                          Spacer(Modifier.height(6.dp))
+                          Spacer(Modifier.height(4.dp))
                           if (logs.isEmpty()) {
                               Box(
                                   modifier = Modifier.fillMaxSize(),
                                   contentAlignment = Alignment.Center
                               ) {
-                                  Text("点击「启动游戏」查看运行日志", fontSize = 12.sp, color = TextDim)
+                                  Text("暂无日志", fontSize = 11.sp, color = TextDim)
                               }
                           } else {
                               LazyColumn(
                                   modifier = Modifier
                                       .fillMaxSize()
                                       .background(Color(0xFF080810), RoundedCornerShape(6.dp))
-                                      .padding(8.dp)
+                                      .padding(horizontal = 8.dp, vertical = 4.dp)
                               ) {
                                   items(logs) { line ->
                                       Text(
                                           line,
                                           fontFamily = FontFamily.Monospace,
-                                          fontSize = 11.sp,
+                                          fontSize = 10.sp,
                                           color = Color(0xFF8A9A7A),
                                           modifier = Modifier.padding(vertical = 1.dp)
                                       )
@@ -593,12 +736,19 @@ jobs:
           private fun LandscapeInfoCard(label: String, value: String, modifier: Modifier = Modifier) {
               Column(
                   modifier = modifier
-                      .background(BorderDark, RoundedCornerShape(10.dp))
-                      .padding(10.dp)
+                      .background(BorderDark, RoundedCornerShape(8.dp))
+                      .padding(horizontal = 10.dp, vertical = 7.dp)
               ) {
-                  Text(label, fontSize = 10.sp, color = TextDim)
-                  Spacer(Modifier.height(3.dp))
-                  Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                  Text(label, fontSize = 9.sp, color = TextDim)
+                  Spacer(Modifier.height(2.dp))
+                  Text(
+                      value,
+                      fontSize = 13.sp,
+                      fontWeight = FontWeight.SemiBold,
+                      color = Color.White,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis
+                  )
               }
           }
 
@@ -606,10 +756,18 @@ jobs:
           private fun StatusRow(label: String, value: String) {
               Row(
                   modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.SpaceBetween
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically
               ) {
-                  Text(label, fontSize = 11.sp, color = TextDim)
-                  Text(value, fontSize = 11.sp, color = Color(0xFFD0D0E0), fontFamily = FontFamily.Monospace)
+                  Text(label, fontSize = 10.sp, color = TextDim)
+                  Text(
+                      value,
+                      fontSize = 10.sp,
+                      color = Color(0xFFD0D0E0),
+                      fontFamily = FontFamily.Monospace,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis
+                  )
               }
           }
 
@@ -617,32 +775,94 @@ jobs:
           private fun LandscapeVersions(
               versions: List<McVersion>,
               selected: McVersion,
+              loading: Boolean,
+              error: String?,
+              filter: String,
+              onFilterChange: (String) -> Unit,
+              onRefresh: () -> Unit,
               onSelect: (McVersion) -> Unit
           ) {
-              Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+              val filtered = remember(versions, filter) {
+                  when (filter) {
+                      "release" -> versions.filter { it.type == "release" }
+                      "snapshot" -> versions.filter { it.type == "snapshot" }
+                      "old" -> versions.filter { it.type.startsWith("old") }
+                      else -> versions
+                  }
+              }
+
+              Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                   Row(
                       modifier = Modifier.fillMaxWidth(),
                       horizontalArrangement = Arrangement.SpaceBetween,
                       verticalAlignment = Alignment.CenterVertically
                   ) {
                       Column {
-                          Text("版本管理", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                          Text("点击卡片即可切换并返回启动页", fontSize = 11.sp, color = TextDim)
+                          Text("版本管理", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                          Text(
+                              if (loading) "正在从 Mojang 拉取最新清单..."
+                              else "Mojang 在线清单 · 共 ${versions.size} 个版本 · 当前显示 ${filtered.size} 个",
+                              fontSize = 10.sp,
+                              color = TextDim
+                          )
                       }
-                      Text("已选: ${selected.id}", fontSize = 12.sp, color = MossGreen)
+                      AssistChip(
+                          onClick = onRefresh,
+                          label = { Text(if (loading) "同步中..." else "刷新清单", fontSize = 10.sp) },
+                          leadingIcon = { Icon(Icons.Default.Refresh, null, Modifier.size(14.dp)) }
+                      )
+                  }
+
+                  Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      FilterChip(
+                          selected = filter == "all",
+                          onClick = { onFilterChange("all") },
+                          label = { Text("全部 (${versions.size})", fontSize = 10.sp) }
+                      )
+                      FilterChip(
+                          selected = filter == "release",
+                          onClick = { onFilterChange("release") },
+                          label = { Text("正式版", fontSize = 10.sp) }
+                      )
+                      FilterChip(
+                          selected = filter == "snapshot",
+                          onClick = { onFilterChange("snapshot") },
+                          label = { Text("快照", fontSize = 10.sp) }
+                      )
+                      FilterChip(
+                          selected = filter == "old",
+                          onClick = { onFilterChange("old") },
+                          label = { Text("远古版", fontSize = 10.sp) }
+                      )
+                  }
+
+                  if (loading) {
+                      LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
+                  }
+
+                  if (error != null) {
+                      Text(
+                          "⚠ 拉取失败: $error",
+                          fontSize = 9.sp,
+                          color = Color(0xFFE0B84A)
+                      )
                   }
 
                   Row(
                       modifier = Modifier.fillMaxSize(),
-                      horizontalArrangement = Arrangement.spacedBy(12.dp)
+                      horizontalArrangement = Arrangement.spacedBy(10.dp)
                   ) {
                       LazyColumn(
                           modifier = Modifier
-                              .weight(1.1f)
+                              .weight(1.2f)
                               .fillMaxHeight(),
-                          verticalArrangement = Arrangement.spacedBy(8.dp)
+                          verticalArrangement = Arrangement.spacedBy(5.dp)
                       ) {
-                          items(versions) { v ->
+                          items(filtered) { v ->
                               val active = v.id == selected.id
                               ElevatedCard(
                                   modifier = Modifier
@@ -653,19 +873,19 @@ jobs:
                                   )
                               ) {
                                   Row(
-                                      modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                       verticalAlignment = Alignment.CenterVertically
                                   ) {
                                       Column(Modifier.weight(1f)) {
-                                          Text(v.id, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                          Text(v.type, fontSize = 11.sp, color = TextDim)
-                                      }
-                                      if (v.installed) {
-                                          Text("已安装", fontSize = 10.sp, color = MossGreen)
-                                          Spacer(Modifier.width(8.dp))
+                                          Text(v.id, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                          Text(
+                                              "${typeLabel(v.type)} · ${v.releaseTime.take(10).ifBlank { "未知时间" }}",
+                                              fontSize = 9.sp,
+                                              color = TextDim
+                                          )
                                       }
                                       if (active) {
-                                          Icon(Icons.Default.CheckCircle, null, tint = MossGreen, modifier = Modifier.size(18.dp))
+                                          Icon(Icons.Default.CheckCircle, null, tint = MossGreen, modifier = Modifier.size(16.dp))
                                       }
                                   }
                               }
@@ -674,26 +894,39 @@ jobs:
 
                       ElevatedCard(
                           modifier = Modifier
-                              .weight(0.9f)
+                              .weight(0.8f)
                               .fillMaxHeight(),
                           colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
                       ) {
                           Column(
-                              modifier = Modifier.fillMaxSize().padding(16.dp),
-                              verticalArrangement = Arrangement.spacedBy(12.dp)
+                              modifier = Modifier.fillMaxSize().padding(12.dp),
+                              verticalArrangement = Arrangement.spacedBy(6.dp)
                           ) {
-                              Text("当前版本信息", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                              Text("当前选中版本", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                               HorizontalDivider(color = BorderDark)
                               StatusRow("版本号", selected.id)
-                              StatusRow("类型", selected.type)
-                              StatusRow("状态", if (selected.installed) "已就绪（演示数据）" else "未下载（演示数据）")
+                              StatusRow("类型", typeLabel(selected.type))
+                              StatusRow("发布时间", selected.releaseTime.replace("T", " ").take(16).ifBlank { "未知" })
+                              StatusRow("来源", if (selected.url.isNotBlank()) "Mojang 官方" else "离线回退")
                               Spacer(Modifier.weight(1f))
+                              Text(
+                                  selected.url.takeIf { it.isNotBlank() }?.let { "Version JSON:\n${it.take(52)}..." }
+                                      ?: "离线回退数据，无 JSON 地址。",
+                                  fontSize = 8.sp,
+                                  color = TextDim,
+                                  fontFamily = FontFamily.Monospace,
+                                  lineHeight = 12.sp,
+                                  maxLines = 3,
+                                  overflow = TextOverflow.Ellipsis
+                              )
                               Button(
                                   onClick = { onSelect(selected) },
-                                  modifier = Modifier.fillMaxWidth(),
-                                  shape = RoundedCornerShape(10.dp)
+                                  modifier = Modifier.fillMaxWidth().height(38.dp),
+                                  shape = RoundedCornerShape(8.dp),
+                                  colors = ButtonDefaults.buttonColors(containerColor = MossGreen),
+                                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                               ) {
-                                  Text("使用此版本")
+                                  Text("使用此版本", fontSize = 12.sp)
                               }
                           }
                       }
@@ -703,48 +936,49 @@ jobs:
 
           @Composable
           private fun LandscapeAccount(username: String, onNameChange: (String) -> Unit) {
-              Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                  Text("账户", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+              Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Text("账户", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White)
 
                   Row(
                       modifier = Modifier.fillMaxWidth().weight(1f),
-                      horizontalArrangement = Arrangement.spacedBy(12.dp)
+                      horizontalArrangement = Arrangement.spacedBy(10.dp)
                   ) {
                       ElevatedCard(
                           modifier = Modifier.weight(1f).fillMaxHeight(),
                           colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
                       ) {
                           Column(
-                              modifier = Modifier.fillMaxSize().padding(16.dp),
-                              verticalArrangement = Arrangement.spacedBy(12.dp)
+                              modifier = Modifier.fillMaxSize().padding(12.dp),
+                              verticalArrangement = Arrangement.spacedBy(8.dp)
                           ) {
                               Row(verticalAlignment = Alignment.CenterVertically) {
                                   Box(
                                       modifier = Modifier
-                                          .size(56.dp)
-                                          .background(MossDark, RoundedCornerShape(14.dp)),
+                                          .size(42.dp)
+                                          .background(MossDark, RoundedCornerShape(10.dp)),
                                       contentAlignment = Alignment.Center
                                   ) {
-                                      Text(username.take(1).ifBlank { "S" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                                      Text(username.take(1).ifBlank { "S" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                                   }
-                                  Spacer(Modifier.width(14.dp))
+                                  Spacer(Modifier.width(10.dp))
                                   Column {
-                                      Text(username.ifBlank { "未命名" }, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                                      Text("离线模式 · 本地 UUID", fontSize = 11.sp, color = TextDim)
+                                      Text(username.ifBlank { "未命名" }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                      Text("离线模式 · 本地 UUID", fontSize = 10.sp, color = TextDim)
                                   }
                               }
                               OutlinedTextField(
                                   value = username,
                                   onValueChange = onNameChange,
-                                  label = { Text("玩家名") },
+                                  label = { Text("玩家名", fontSize = 12.sp) },
                                   singleLine = true,
-                                  modifier = Modifier.fillMaxWidth()
+                                  modifier = Modifier.fillMaxWidth(),
+                                  textStyle = LocalTextStyle.current.copy(fontSize = 13.sp)
                               )
                               Text(
                                   "离线 UUID 使用 Java 标准 MD5 算法生成（OfflinePlayer:名字），用于本地存档区分。",
-                                  fontSize = 10.sp,
+                                  fontSize = 9.sp,
                                   color = TextDim,
-                                  lineHeight = 15.sp
+                                  lineHeight = 13.sp
                               )
                           }
                       }
@@ -754,25 +988,25 @@ jobs:
                           colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
                       ) {
                           Column(
-                              modifier = Modifier.fillMaxSize().padding(16.dp),
-                              verticalArrangement = Arrangement.spacedBy(10.dp)
+                              modifier = Modifier.fillMaxSize().padding(12.dp),
+                              verticalArrangement = Arrangement.spacedBy(8.dp)
                           ) {
-                              Text("账户信息", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                              Text("账户信息", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                               HorizontalDivider(color = BorderDark)
                               StatusRow("账户类型", "Offline / 离线")
                               StatusRow("玩家名", username.ifBlank { "Steve" })
-                              Spacer(Modifier.height(4.dp))
-                              Text("UUID", fontSize = 10.sp, color = TextDim)
+                              Spacer(Modifier.height(2.dp))
+                              Text("UUID", fontSize = 9.sp, color = TextDim)
                               Text(
                                   offlineUuid(username.ifBlank { "Steve" }),
                                   fontFamily = FontFamily.Monospace,
-                                  fontSize = 11.sp,
+                                  fontSize = 10.sp,
                                   color = MossGreen
                               )
                               Spacer(Modifier.weight(1f))
                               Text(
                                   "后续可在此扩展微软正版登录与皮肤/披风管理。",
-                                  fontSize = 10.sp,
+                                  fontSize = 9.sp,
                                   color = TextDim
                               )
                           }
@@ -783,23 +1017,23 @@ jobs:
 
           @Composable
           private fun LandscapeSettings(memoryMb: Int, onMemoryChange: (Int) -> Unit) {
-              Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                  Text("启动设置", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+              Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Text("启动设置", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White)
 
                   Row(
                       modifier = Modifier.fillMaxWidth().weight(1f),
-                      horizontalArrangement = Arrangement.spacedBy(12.dp)
+                      horizontalArrangement = Arrangement.spacedBy(10.dp)
                   ) {
                       ElevatedCard(
                           modifier = Modifier.weight(1f).fillMaxHeight(),
                           colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
                       ) {
                           Column(
-                              modifier = Modifier.fillMaxSize().padding(16.dp),
-                              verticalArrangement = Arrangement.spacedBy(10.dp)
+                              modifier = Modifier.fillMaxSize().padding(12.dp),
+                              verticalArrangement = Arrangement.spacedBy(8.dp)
                           ) {
-                              Text("内存分配", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                              Text("${memoryMb} MB", fontSize = 22.sp, color = MossGreen, fontWeight = FontWeight.Bold)
+                              Text("内存分配", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                              Text("${memoryMb} MB", fontSize = 20.sp, color = MossGreen, fontWeight = FontWeight.Bold)
                               Slider(
                                   value = memoryMb.toFloat(),
                                   onValueChange = { onMemoryChange((it.toInt() / 256).coerceAtLeast(2) * 256) },
@@ -807,14 +1041,14 @@ jobs:
                                   steps = 29
                               )
                               Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                  Text("512 MB", fontSize = 10.sp, color = TextDim)
-                                  Text("8192 MB", fontSize = 10.sp, color = TextDim)
+                                  Text("512 MB", fontSize = 9.sp, color = TextDim)
+                                  Text("8192 MB", fontSize = 9.sp, color = TextDim)
                               }
                               Text(
                                   "建议根据手机剩余运存选择：4G 机型选 1024~2048MB，6G 以上可选 2048~4096MB。",
-                                  fontSize = 10.sp,
+                                  fontSize = 9.sp,
                                   color = TextDim,
-                                  lineHeight = 15.sp
+                                  lineHeight = 13.sp
                               )
                           }
                       }
@@ -824,22 +1058,22 @@ jobs:
                           colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
                       ) {
                           Column(
-                              modifier = Modifier.fillMaxSize().padding(16.dp),
-                              verticalArrangement = Arrangement.spacedBy(10.dp)
+                              modifier = Modifier.fillMaxSize().padding(12.dp),
+                              verticalArrangement = Arrangement.spacedBy(8.dp)
                           ) {
-                              Text("运行环境", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                              Text("运行环境", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                               HorizontalDivider(color = BorderDark)
+                              StatusRow("版本清单源", "piston-meta.mojang.com")
+                              StatusRow("当前版本", "v0.0.5")
                               StatusRow("游戏目录", "files/mcl/game")
-                              StatusRow("Java 运行时", "待接入 (0.0.4)")
-                              StatusRow("启动核心", "待接入 JNI")
-                              StatusRow("渲染后端", "OpenGL ES / 待定")
+                              StatusRow("Java 运行时", "待接入 (后续)")
                               StatusRow("横屏方向", "sensorLandscape")
                               Spacer(Modifier.weight(1f))
                               Text(
-                                  "下一阶段：联网拉取真实版本清单 + 下载 client.jar/libraries/assets + 解压 natives。",
-                                  fontSize = 10.sp,
+                                  "0.0.5：修复横屏矮高度裁切，保留真实版本清单与筛选。\n下一阶段 (0.0.6)：下载 client.jar / libraries / assets 并校验 SHA1。",
+                                  fontSize = 9.sp,
                                   color = TextDim,
-                                  lineHeight = 15.sp
+                                  lineHeight = 13.sp
                               )
                           }
                       }
