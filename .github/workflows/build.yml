@@ -1,0 +1,512 @@
+name: Build MCL Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept licenses & install SDK
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.7
+
+      - name: Generate MCL Project Files
+        run: |
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "MCL"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF
+
+          mkdir -p app/src/main/java/com/mcl/launcher
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.mcl.launcher"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.mcl.launcher"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 2
+                  versionName = "0.0.2"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+              buildFeatures {
+                  compose = true
+              }
+              composeOptions {
+                  kotlinCompilerExtensionVersion = "1.5.14"
+              }
+          }
+
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.ui:ui-graphics")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.material:material-icons-extended")
+              implementation("androidx.activity:activity-compose:1.9.0")
+              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.2")
+              implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.2")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <application
+                  android:allowBackup="true"
+                  android:label="MCL"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/mcl/launcher/MainActivity.kt
+          package com.mcl.launcher
+
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.filled.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.text.font.FontFamily
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+
+          private val MossGreen = Color(0xFF6ABA4A)
+          private val MossDark = Color(0xFF2D6A1E)
+          private val BgDark = Color(0xFF12121C)
+          private val CardDark = Color(0xFF1E1E2F)
+          private val BorderDark = Color(0xFF2E2E45)
+          private val TextDim = Color(0xFF8888A0)
+
+          private val MCLColors = darkColorScheme(
+              primary = MossGreen,
+              onPrimary = Color.White,
+              primaryContainer = MossDark,
+              onPrimaryContainer = Color(0xFFC8E8B8),
+              background = BgDark,
+              surface = CardDark,
+              onBackground = Color(0xFFE0E0E0),
+              onSurface = Color(0xFFE0E0E0),
+              surfaceVariant = BorderDark,
+              onSurfaceVariant = TextDim
+          )
+
+          data class McVersion(
+              val id: String,
+              val type: String = "release",
+              val installed: Boolean = false
+          )
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent {
+                      MaterialTheme(colorScheme = MCLColors) {
+                          MCLApp()
+                      }
+                  }
+              }
+          }
+
+          @OptIn(ExperimentalMaterial3Api::class)
+          @Composable
+          fun MCLApp() {
+              var tab by remember { mutableIntStateOf(0) }
+              val versions = remember {
+                  mutableStateListOf(
+                      McVersion("1.21.4", "release", true),
+                      McVersion("1.20.1", "release", false),
+                      McVersion("1.19.2", "release", false),
+                      McVersion("1.18.2", "release", false),
+                      McVersion("1.16.5", "release", false),
+                      McVersion("1.12.2", "release", false),
+                      McVersion("1.8.9", "release", false)
+                  )
+              }
+              var selectedVersion by remember { mutableStateOf(versions.first()) }
+              var username by remember { mutableStateOf("Steve") }
+              var memoryMb by remember { mutableIntStateOf(2048) }
+              val logs = remember { mutableStateListOf<String>() }
+
+              Scaffold(
+                  containerColor = BgDark,
+                  topBar = {
+                      TopAppBar(
+                          title = {
+                              Column {
+                                  Text("MCL", fontWeight = FontWeight.Bold)
+                                  Text("非官方修改版 · v0.0.2", fontSize = 11.sp, color = TextDim)
+                              }
+                          },
+                          colors = TopAppBarDefaults.topAppBarColors(
+                              containerColor = MossDark,
+                              titleContentColor = Color.White
+                          )
+                      )
+                  },
+                  bottomBar = {
+                      NavigationBar(containerColor = CardDark) {
+                          NavigationBarItem(
+                              selected = tab == 0,
+                              onClick = { tab = 0 },
+                              icon = { Icon(Icons.Default.Home, null) },
+                              label = { Text("首页") }
+                          )
+                          NavigationBarItem(
+                              selected = tab == 1,
+                              onClick = { tab = 1 },
+                              icon = { Icon(Icons.Default.Layers, null) },
+                              label = { Text("版本") }
+                          )
+                          NavigationBarItem(
+                              selected = tab == 2,
+                              onClick = { tab = 2 },
+                              icon = { Icon(Icons.Default.Person, null) },
+                              label = { Text("账户") }
+                          )
+                          NavigationBarItem(
+                              selected = tab == 3,
+                              onClick = { tab = 3 },
+                              icon = { Icon(Icons.Default.Settings, null) },
+                              label = { Text("设置") }
+                          )
+                      }
+                  }
+              ) { padding ->
+                  Box(Modifier.padding(padding).fillMaxSize()) {
+                      when (tab) {
+                          0 -> HomeScreen(
+                              selectedVersion = selectedVersion,
+                              username = username,
+                              memoryMb = memoryMb,
+                              logs = logs,
+                              onLaunch = {
+                                  logs.clear()
+                                  logs.add("=== 开始启动 ${selectedVersion.id} ===")
+                                  logs.add("玩家名: $username")
+                                  logs.add("内存: $memoryMb MB")
+                                  logs.add("⚠ 0.0.2 为 UI 骨架，后续接入启动核心")
+                              },
+                              onQuickVersion = { tab = 1 }
+                          )
+                          1 -> VersionsScreen(
+                              versions = versions,
+                              selected = selectedVersion,
+                              onSelect = { selectedVersion = it; tab = 0 }
+                          )
+                          2 -> AccountScreen(username = username, onNameChange = { username = it })
+                          3 -> SettingsScreen(memoryMb = memoryMb, onMemoryChange = { memoryMb = it })
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun HomeScreen(
+              selectedVersion: McVersion,
+              username: String,
+              memoryMb: Int,
+              logs: List<String>,
+              onLaunch: () -> Unit,
+              onQuickVersion: () -> Unit
+          ) {
+              Column(
+                  Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+                  verticalArrangement = Arrangement.spacedBy(12.dp)
+              ) {
+                  ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = CardDark)) {
+                      Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                          Row(verticalAlignment = Alignment.CenterVertically) {
+                              Box(
+                                  Modifier.size(48.dp).background(MossDark, RoundedCornerShape(12.dp)),
+                                  contentAlignment = Alignment.Center
+                              ) {
+                                  Text("M", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                              }
+                              Spacer(Modifier.width(12.dp))
+                              Column(Modifier.weight(1f)) {
+                                  Text(username, fontWeight = FontWeight.SemiBold)
+                                  Text("离线账户", fontSize = 12.sp, color = TextDim)
+                              }
+                              AssistChip(
+                                  onClick = onQuickVersion,
+                                  label = { Text(selectedVersion.id) },
+                                  leadingIcon = { Icon(Icons.Default.Layers, null, Modifier.size(16.dp)) }
+                              )
+                          }
+
+                          Button(
+                              onClick = onLaunch,
+                              modifier = Modifier.fillMaxWidth().height(54.dp),
+                              shape = RoundedCornerShape(14.dp),
+                              colors = ButtonDefaults.buttonColors(containerColor = MossGreen)
+                          ) {
+                              Icon(Icons.Default.PlayArrow, null)
+                              Spacer(Modifier.width(8.dp))
+                              Text("启动游戏", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                          }
+
+                          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                              InfoChip("版本", selectedVersion.id, Modifier.weight(1f))
+                              InfoChip("内存", "${memoryMb}MB", Modifier.weight(1f))
+                          }
+                      }
+                  }
+
+                  ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFF0C0C14))) {
+                      Column(Modifier.padding(12.dp).heightIn(min = 180.dp)) {
+                          Text("运行日志", fontSize = 12.sp, color = TextDim)
+                          Spacer(Modifier.height(8.dp))
+                          if (logs.isEmpty()) {
+                              Text("点击启动查看日志", fontFamily = FontFamily.Monospace,
+                                  fontSize = 12.sp, color = TextDim)
+                          } else {
+                              LazyColumn(Modifier.height(180.dp)) {
+                                  items(logs) { line ->
+                                      Text(line, fontFamily = FontFamily.Monospace,
+                                          fontSize = 11.sp, color = Color(0xFF8A9A7A),
+                                          modifier = Modifier.padding(vertical = 1.dp))
+                                  }
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun InfoChip(label: String, value: String, modifier: Modifier = Modifier) {
+              Column(
+                  modifier.background(BorderDark, RoundedCornerShape(10.dp)).padding(10.dp)
+              ) {
+                  Text(label, fontSize = 10.sp, color = TextDim)
+                  Text(value, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+              }
+          }
+
+          @Composable
+          fun VersionsScreen(
+              versions: List<McVersion>,
+              selected: McVersion,
+              onSelect: (McVersion) -> Unit
+          ) {
+              LazyColumn(
+                  Modifier.fillMaxSize().padding(16.dp),
+                  verticalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                  item {
+                      Text("版本管理", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                      Spacer(Modifier.height(4.dp))
+                      Text("点击版本即可选用", fontSize = 12.sp, color = TextDim)
+                      Spacer(Modifier.height(8.dp))
+                  }
+                  items(versions) { v ->
+                      val active = v.id == selected.id
+                      ElevatedCard(
+                          modifier = Modifier.fillMaxWidth().clickable { onSelect(v) },
+                          colors = CardDefaults.elevatedCardColors(
+                              containerColor = if (active) Color(0xFF263D1E) else CardDark
+                          )
+                      ) {
+                          Row(
+                              Modifier.padding(14.dp),
+                              verticalAlignment = Alignment.CenterVertically
+                          ) {
+                              Column(Modifier.weight(1f)) {
+                                  Text(v.id, fontWeight = FontWeight.SemiBold)
+                                  Text(v.type, fontSize = 11.sp, color = TextDim)
+                              }
+                              if (v.installed) {
+                                  Text("已安装", fontSize = 11.sp, color = MossGreen)
+                                  Spacer(Modifier.width(8.dp))
+                              }
+                              if (active) {
+                                  Icon(Icons.Default.CheckCircle, null, tint = MossGreen)
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun AccountScreen(username: String, onNameChange: (String) -> Unit) {
+              Column(
+                  Modifier.fillMaxSize().padding(16.dp),
+                  verticalArrangement = Arrangement.spacedBy(12.dp)
+              ) {
+                  Text("账户", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+
+                  ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = CardDark)) {
+                      Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                          Row(verticalAlignment = Alignment.CenterVertically) {
+                              Box(
+                                  Modifier.size(56.dp).background(MossDark, RoundedCornerShape(14.dp)),
+                                  contentAlignment = Alignment.Center
+                              ) {
+                                  Text(username.take(1).ifBlank { "S" }, color = Color.White,
+                                      fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                              }
+                              Spacer(Modifier.width(14.dp))
+                              Column {
+                                  Text(username.ifBlank { "未命名" }, fontWeight = FontWeight.SemiBold)
+                                  Text("离线模式", fontSize = 12.sp, color = TextDim)
+                              }
+                          }
+                          OutlinedTextField(
+                              value = username,
+                              onValueChange = onNameChange,
+                              label = { Text("玩家名") },
+                              singleLine = true,
+                              modifier = Modifier.fillMaxWidth()
+                          )
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun SettingsScreen(memoryMb: Int, onMemoryChange: (Int) -> Unit) {
+              Column(
+                  Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+                  verticalArrangement = Arrangement.spacedBy(12.dp)
+              ) {
+                  Text("设置", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+
+                  ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = CardDark)) {
+                      Column(Modifier.padding(16.dp)) {
+                          Text("内存分配", fontWeight = FontWeight.Medium)
+                          Spacer(Modifier.height(8.dp))
+                          Text("${memoryMb} MB", color = MossGreen, fontWeight = FontWeight.SemiBold)
+                          Slider(
+                              value = memoryMb.toFloat(),
+                              onValueChange = { onMemoryChange(it.toInt() / 256 * 256) },
+                              valueRange = 512f..8192f,
+                              steps = 29
+                          )
+                          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                              Text("512MB", fontSize = 11.sp, color = TextDim)
+                              Text("8192MB", fontSize = 11.sp, color = TextDim)
+                          }
+                      }
+                  }
+
+                  ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = CardDark)) {
+                      Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                          Text("游戏目录", fontWeight = FontWeight.Medium)
+                          Text("files/mcl/game", fontSize = 12.sp, color = TextDim)
+                          HorizontalDivider(color = BorderDark)
+                          Text("Java 运行时", fontWeight = FontWeight.Medium)
+                          Text("后续版本接入 JRE 解压", fontSize = 12.sp, color = TextDim)
+                          HorizontalDivider(color = BorderDark)
+                          Text("渲染器", fontWeight = FontWeight.Medium)
+                          Text("后续接入 JNI / MobileGlues", fontSize = 12.sp, color = TextDim)
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcl-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
