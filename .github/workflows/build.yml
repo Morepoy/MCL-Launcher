@@ -34,7 +34,6 @@ jobs:
           if [ ! -f "$SDKMANAGER" ]; then
             SDKMANAGER="$(which sdkmanager || true)"
           fi
-          echo "SDKMANAGER=$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
 
@@ -89,8 +88,8 @@ jobs:
                   applicationId = "com.mcl.launcher"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 2
-                  versionName = "0.0.2"
+                  versionCode = 3
+                  versionName = "0.0.3"
               }
 
               buildTypes {
@@ -138,7 +137,9 @@ jobs:
                   android:theme="@android:style/Theme.Material.NoActionBar">
                   <activity
                       android:name=".MainActivity"
-                      android:exported="true">
+                      android:exported="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -157,6 +158,7 @@ jobs:
           import androidx.activity.ComponentActivity
           import androidx.activity.compose.setContent
           import androidx.compose.foundation.background
+          import androidx.compose.foundation.border
           import androidx.compose.foundation.clickable
           import androidx.compose.foundation.layout.*
           import androidx.compose.foundation.lazy.LazyColumn
@@ -173,12 +175,15 @@ jobs:
           import androidx.compose.ui.graphics.Color
           import androidx.compose.ui.text.font.FontFamily
           import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.style.TextOverflow
           import androidx.compose.ui.unit.dp
           import androidx.compose.ui.unit.sp
+          import java.security.MessageDigest
 
           private val MossGreen = Color(0xFF6ABA4A)
           private val MossDark = Color(0xFF2D6A1E)
           private val BgDark = Color(0xFF12121C)
+          private val SideDark = Color(0xFF181826)
           private val CardDark = Color(0xFF1E1E2F)
           private val BorderDark = Color(0xFF2E2E45)
           private val TextDim = Color(0xFF8888A0)
@@ -198,9 +203,16 @@ jobs:
 
           data class McVersion(
               val id: String,
-              val type: String = "release",
+              val type: String = "原版",
               val installed: Boolean = false
           )
+
+          enum class MclPage(val title: String) {
+              LAUNCH("启动"),
+              VERSIONS("版本"),
+              ACCOUNT("账户"),
+              SETTINGS("设置")
+          }
 
           class MainActivity : ComponentActivity() {
               override fun onCreate(savedInstanceState: Bundle?) {
@@ -213,18 +225,28 @@ jobs:
               }
           }
 
+          private fun offlineUuid(name: String): String {
+              val md = MessageDigest.getInstance("MD5")
+              val bytes = md.digest(("OfflinePlayer:$name").toByteArray())
+              bytes[6] = ((bytes[6].toInt() and 0x0f) or 0x30).toByte()
+              bytes[8] = ((bytes[8].toInt() and 0x3f) or 0x80).toByte()
+              val hex = bytes.joinToString("") { "%02x".format(it) }
+              return "${hex.substring(0,8)}-${hex.substring(8,12)}-${hex.substring(12,16)}-${hex.substring(16,20)}-${hex.substring(20,32)}"
+          }
+
           @Composable
           fun MCLApp() {
-              var tab by remember { mutableIntStateOf(0) }
+              var page by remember { mutableStateOf(MclPage.LAUNCH) }
               val versions = remember {
                   mutableStateListOf(
-                      McVersion("1.21.4", "release", true),
-                      McVersion("1.20.1", "release", false),
-                      McVersion("1.19.2", "release", false),
-                      McVersion("1.18.2", "release", false),
-                      McVersion("1.16.5", "release", false),
-                      McVersion("1.12.2", "release", false),
-                      McVersion("1.8.9", "release", false)
+                      McVersion("1.21.4", "原版 · 最新", true),
+                      McVersion("1.20.1", "原版 · 稳定", true),
+                      McVersion("1.19.2", "原版", false),
+                      McVersion("1.18.2", "原版", false),
+                      McVersion("1.16.5", "原版", false),
+                      McVersion("1.12.2", "原版", false),
+                      McVersion("1.8.9", "原版 · PvP", false),
+                      McVersion("1.20.1-Fabric", "Fabric 占位", false)
                   )
               }
               var selectedVersion by remember { mutableStateOf(versions.first()) }
@@ -232,54 +254,27 @@ jobs:
               var memoryMb by remember { mutableIntStateOf(2048) }
               val logs = remember { mutableStateListOf<String>() }
 
-              Scaffold(
-                  containerColor = BgDark,
-                  topBar = {
-                      TopAppBar(
-                          title = {
-                              Column {
-                                  Text("MCL", fontWeight = FontWeight.Bold)
-                                  Text("非官方修改版 · v0.0.2", fontSize = 11.sp, color = TextDim)
-                              }
-                          },
-                          colors = TopAppBarDefaults.topAppBarColors(
-                              containerColor = MossDark,
-                              titleContentColor = Color.White
-                          )
-                      )
-                  },
-                  bottomBar = {
-                      NavigationBar(containerColor = CardDark) {
-                          NavigationBarItem(
-                              selected = tab == 0,
-                              onClick = { tab = 0 },
-                              icon = { Icon(Icons.Default.Home, null) },
-                              label = { Text("首页") }
-                          )
-                          NavigationBarItem(
-                              selected = tab == 1,
-                              onClick = { tab = 1 },
-                              icon = { Icon(Icons.Default.Layers, null) },
-                              label = { Text("版本") }
-                          )
-                          NavigationBarItem(
-                              selected = tab == 2,
-                              onClick = { tab = 2 },
-                              icon = { Icon(Icons.Default.Person, null) },
-                              label = { Text("账户") }
-                          )
-                          NavigationBarItem(
-                              selected = tab == 3,
-                              onClick = { tab = 3 },
-                              icon = { Icon(Icons.Default.Settings, null) },
-                              label = { Text("设置") }
-                          )
-                      }
-                  }
-              ) { padding ->
-                  Box(Modifier.padding(padding).fillMaxSize()) {
-                      when (tab) {
-                          0 -> HomeScreen(
+              Row(
+                  modifier = Modifier
+                      .fillMaxSize()
+                      .background(BgDark)
+                      .windowInsetsPadding(WindowInsets.safeDrawing)
+              ) {
+                  LeftSidebar(
+                      page = page,
+                      onPageChange = { page = it },
+                      username = username,
+                      selectedVersion = selectedVersion.id
+                  )
+
+                  Box(
+                      modifier = Modifier
+                          .weight(1f)
+                          .fillMaxHeight()
+                          .padding(horizontal = 16.dp, vertical = 12.dp)
+                  ) {
+                      when (page) {
+                          MclPage.LAUNCH -> LandscapeHome(
                               selectedVersion = selectedVersion,
                               username = username,
                               memoryMb = memoryMb,
@@ -287,89 +282,307 @@ jobs:
                               onLaunch = {
                                   logs.clear()
                                   logs.add("=== 开始启动 ${selectedVersion.id} ===")
-                                  logs.add("玩家名: $username")
+                                  logs.add("账户: $username (离线)")
+                                  logs.add("UUID: ${offlineUuid(username)}")
                                   logs.add("内存: $memoryMb MB")
-                                  logs.add("⚠ 0.0.2 为 UI 骨架，后续接入启动核心")
+                                  logs.add("⚠ 0.0.3 为横屏 UI 骨架，下一步接入真实下载与启动核心")
                               },
-                              onQuickVersion = { tab = 1 }
+                              onGoVersions = { page = MclPage.VERSIONS }
                           )
-                          1 -> VersionsScreen(
+
+                          MclPage.VERSIONS -> LandscapeVersions(
                               versions = versions,
                               selected = selectedVersion,
-                              onSelect = { selectedVersion = it; tab = 0 }
+                              onSelect = {
+                                  selectedVersion = it
+                                  page = MclPage.LAUNCH
+                              }
                           )
-                          2 -> AccountScreen(username = username, onNameChange = { username = it })
-                          3 -> SettingsScreen(memoryMb = memoryMb, onMemoryChange = { memoryMb = it })
+
+                          MclPage.ACCOUNT -> LandscapeAccount(
+                              username = username,
+                              onNameChange = { username = it }
+                          )
+
+                          MclPage.SETTINGS -> LandscapeSettings(
+                              memoryMb = memoryMb,
+                              onMemoryChange = { memoryMb = it }
+                          )
                       }
                   }
               }
           }
 
           @Composable
-          fun HomeScreen(
+          private fun LeftSidebar(
+              page: MclPage,
+              onPageChange: (MclPage) -> Unit,
+              username: String,
+              selectedVersion: String
+          ) {
+              Column(
+                  modifier = Modifier
+                      .width(190.dp)
+                      .fillMaxHeight()
+                      .background(SideDark)
+                      .border(width = 1.dp, color = BorderDark)
+                      .padding(14.dp),
+                  verticalArrangement = Arrangement.spacedBy(10.dp)
+              ) {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                      Box(
+                          modifier = Modifier
+                              .size(40.dp)
+                              .background(MossDark, RoundedCornerShape(10.dp)),
+                          contentAlignment = Alignment.Center
+                      ) {
+                          Text("M", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                      }
+                      Spacer(Modifier.width(10.dp))
+                      Column {
+                          Text("MCL", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Color.White)
+                          Text("横屏启动器 v0.0.3", fontSize = 10.sp, color = TextDim)
+                      }
+                  }
+
+                  HorizontalDivider(color = BorderDark)
+
+                  Column(
+                      modifier = Modifier
+                          .fillMaxWidth()
+                          .background(CardDark, RoundedCornerShape(10.dp))
+                          .padding(10.dp)
+                  ) {
+                      Text("当前账户", fontSize = 10.sp, color = TextDim)
+                      Spacer(Modifier.height(4.dp))
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                          Box(
+                              modifier = Modifier
+                                  .size(28.dp)
+                                  .background(MossGreen, RoundedCornerShape(6.dp)),
+                              contentAlignment = Alignment.Center
+                          ) {
+                              Text(username.take(1).ifBlank { "S" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                          }
+                          Spacer(Modifier.width(8.dp))
+                          Column(Modifier.weight(1f)) {
+                              Text(username.ifBlank { "Steve" }, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                              Text("离线模式", fontSize = 10.sp, color = TextDim)
+                          }
+                      }
+                      Spacer(Modifier.height(8.dp))
+                      Row(
+                          modifier = Modifier
+                              .fillMaxWidth()
+                              .background(BorderDark, RoundedCornerShape(6.dp))
+                              .padding(horizontal = 8.dp, vertical = 5.dp),
+                          verticalAlignment = Alignment.CenterVertically
+                      ) {
+                          Icon(Icons.Default.Layers, null, Modifier.size(13.dp), tint = MossGreen)
+                          Spacer(Modifier.width(5.dp))
+                          Text(selectedVersion, fontSize = 11.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                      }
+                  }
+
+                  Spacer(Modifier.height(2.dp))
+
+                  MclPage.values().forEach { item ->
+                      val active = page == item
+                      val icon = when (item) {
+                          MclPage.LAUNCH -> Icons.Default.PlayArrow
+                          MclPage.VERSIONS -> Icons.Default.Layers
+                          MclPage.ACCOUNT -> Icons.Default.Person
+                          MclPage.SETTINGS -> Icons.Default.Settings
+                      }
+                      Row(
+                          modifier = Modifier
+                              .fillMaxWidth()
+                              .background(
+                                  if (active) MossDark else Color.Transparent,
+                                  RoundedCornerShape(10.dp)
+                              )
+                              .clickable { onPageChange(item) }
+                              .padding(horizontal = 12.dp, vertical = 10.dp),
+                          verticalAlignment = Alignment.CenterVertically
+                      ) {
+                          Icon(
+                              icon,
+                              contentDescription = item.title,
+                              tint = if (active) Color.White else TextDim,
+                              modifier = Modifier.size(18.dp)
+                          )
+                          Spacer(Modifier.width(10.dp))
+                          Text(
+                              item.title,
+                              fontSize = 13.sp,
+                              color = if (active) Color.White else Color(0xFFCCCCDD),
+                              fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                          )
+                      }
+                  }
+
+                  Spacer(Modifier.weight(1f))
+
+                  Text(
+                      "非官方修改版 · 仅供测试\nUI 参考 zL2 横屏布局",
+                      fontSize = 9.sp,
+                      lineHeight = 13.sp,
+                      color = TextDim
+                  )
+              }
+          }
+
+          @Composable
+          private fun LandscapeHome(
               selectedVersion: McVersion,
               username: String,
               memoryMb: Int,
               logs: List<String>,
               onLaunch: () -> Unit,
-              onQuickVersion: () -> Unit
+              onGoVersions: () -> Unit
           ) {
               Column(
-                  Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+                  modifier = Modifier.fillMaxSize(),
                   verticalArrangement = Arrangement.spacedBy(12.dp)
               ) {
-                  ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = CardDark)) {
-                      Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                          Row(verticalAlignment = Alignment.CenterVertically) {
-                              Box(
-                                  Modifier.size(48.dp).background(MossDark, RoundedCornerShape(12.dp)),
-                                  contentAlignment = Alignment.Center
-                              ) {
-                                  Text("M", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-                              }
-                              Spacer(Modifier.width(12.dp))
-                              Column(Modifier.weight(1f)) {
-                                  Text(username, fontWeight = FontWeight.SemiBold)
-                                  Text("离线账户", fontSize = 12.sp, color = TextDim)
-                              }
-                              AssistChip(
-                                  onClick = onQuickVersion,
-                                  label = { Text(selectedVersion.id) },
-                                  leadingIcon = { Icon(Icons.Default.Layers, null, Modifier.size(16.dp)) }
-                              )
-                          }
+                  Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      Column {
+                          Text("启动游戏", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                          Text("选择版本并进入世界", fontSize = 11.sp, color = TextDim)
+                      }
+                      AssistChip(
+                          onClick = onGoVersions,
+                          label = { Text("切换版本 · ${selectedVersion.id}", fontSize = 11.sp) },
+                          leadingIcon = { Icon(Icons.Default.Layers, null, Modifier.size(15.dp)) }
+                      )
+                  }
 
-                          Button(
-                              onClick = onLaunch,
-                              modifier = Modifier.fillMaxWidth().height(54.dp),
-                              shape = RoundedCornerShape(14.dp),
-                              colors = ButtonDefaults.buttonColors(containerColor = MossGreen)
+                  Row(
+                      modifier = Modifier
+                          .fillMaxWidth()
+                          .weight(1.15f),
+                      horizontalArrangement = Arrangement.spacedBy(12.dp)
+                  ) {
+                      ElevatedCard(
+                          modifier = Modifier
+                              .weight(1.1f)
+                              .fillMaxHeight(),
+                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
+                      ) {
+                          Column(
+                              modifier = Modifier
+                                  .fillMaxSize()
+                                  .padding(16.dp),
+                              verticalArrangement = Arrangement.SpaceBetween
                           ) {
-                              Icon(Icons.Default.PlayArrow, null)
-                              Spacer(Modifier.width(8.dp))
-                              Text("启动游戏", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                          }
+                              Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                  Row(verticalAlignment = Alignment.CenterVertically) {
+                                      Box(
+                                          modifier = Modifier
+                                              .size(42.dp)
+                                              .background(MossDark, RoundedCornerShape(10.dp)),
+                                          contentAlignment = Alignment.Center
+                                      ) {
+                                          Text("M", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                                      }
+                                      Spacer(Modifier.width(10.dp))
+                                      Column {
+                                          Text(username, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                          Text("离线账户 · 无需正版验证", fontSize = 11.sp, color = TextDim)
+                                      }
+                                  }
 
-                          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                              InfoChip("版本", selectedVersion.id, Modifier.weight(1f))
-                              InfoChip("内存", "${memoryMb}MB", Modifier.weight(1f))
+                                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                      LandscapeInfoCard("游戏版本", selectedVersion.id, Modifier.weight(1f))
+                                      LandscapeInfoCard("分配内存", "${memoryMb} MB", Modifier.weight(1f))
+                                  }
+                              }
+
+                              Button(
+                                  onClick = onLaunch,
+                                  modifier = Modifier
+                                      .fillMaxWidth()
+                                      .height(52.dp),
+                                  shape = RoundedCornerShape(12.dp),
+                                  colors = ButtonDefaults.buttonColors(containerColor = MossGreen)
+                              ) {
+                                  Icon(Icons.Default.PlayArrow, null)
+                                  Spacer(Modifier.width(8.dp))
+                                  Text("启动游戏", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                              }
+                          }
+                      }
+
+                      ElevatedCard(
+                          modifier = Modifier
+                              .weight(0.9f)
+                              .fillMaxHeight(),
+                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
+                      ) {
+                          Column(
+                              modifier = Modifier
+                                  .fillMaxSize()
+                                  .padding(16.dp),
+                              verticalArrangement = Arrangement.spacedBy(10.dp)
+                          ) {
+                              Text("运行状态", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                              HorizontalDivider(color = BorderDark)
+                              StatusRow("当前版本", selectedVersion.id)
+                              StatusRow("账户 UUID", offlineUuid(username).take(18) + "...")
+                              StatusRow("启动核心", "待接入 (0.0.4+)")
+                              StatusRow("渲染器", "后续支持 MobileGlues")
+                              Spacer(Modifier.weight(1f))
+                              Text(
+                                  "提示：当前为横屏 UI 骨架版，点击启动会输出模拟日志，真正启动将在后续版本接入 JRE/JNI。",
+                                  fontSize = 10.sp,
+                                  lineHeight = 15.sp,
+                                  color = TextDim
+                              )
                           }
                       }
                   }
 
-                  ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFF0C0C14))) {
-                      Column(Modifier.padding(12.dp).heightIn(min = 180.dp)) {
-                          Text("运行日志", fontSize = 12.sp, color = TextDim)
-                          Spacer(Modifier.height(8.dp))
+                  ElevatedCard(
+                      modifier = Modifier
+                          .fillMaxWidth()
+                          .weight(0.85f),
+                      colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFF0C0C14))
+                  ) {
+                      Column(Modifier.fillMaxSize().padding(12.dp)) {
+                          Row(
+                              modifier = Modifier.fillMaxWidth(),
+                              horizontalArrangement = Arrangement.SpaceBetween
+                          ) {
+                              Text("运行日志", fontSize = 11.sp, color = TextDim)
+                              Text("共 ${logs.size} 条", fontSize = 10.sp, color = TextDim)
+                          }
+                          Spacer(Modifier.height(6.dp))
                           if (logs.isEmpty()) {
-                              Text("点击启动查看日志", fontFamily = FontFamily.Monospace,
-                                  fontSize = 12.sp, color = TextDim)
+                              Box(
+                                  modifier = Modifier.fillMaxSize(),
+                                  contentAlignment = Alignment.Center
+                              ) {
+                                  Text("点击「启动游戏」查看运行日志", fontSize = 12.sp, color = TextDim)
+                              }
                           } else {
-                              LazyColumn(Modifier.height(180.dp)) {
+                              LazyColumn(
+                                  modifier = Modifier
+                                      .fillMaxSize()
+                                      .background(Color(0xFF080810), RoundedCornerShape(6.dp))
+                                      .padding(8.dp)
+                              ) {
                                   items(logs) { line ->
-                                      Text(line, fontFamily = FontFamily.Monospace,
-                                          fontSize = 11.sp, color = Color(0xFF8A9A7A),
-                                          modifier = Modifier.padding(vertical = 1.dp))
+                                      Text(
+                                          line,
+                                          fontFamily = FontFamily.Monospace,
+                                          fontSize = 11.sp,
+                                          color = Color(0xFF8A9A7A),
+                                          modifier = Modifier.padding(vertical = 1.dp)
+                                      )
                                   }
                               }
                           }
@@ -379,132 +592,258 @@ jobs:
           }
 
           @Composable
-          fun InfoChip(label: String, value: String, modifier: Modifier = Modifier) {
+          private fun LandscapeInfoCard(label: String, value: String, modifier: Modifier = Modifier) {
               Column(
-                  modifier.background(BorderDark, RoundedCornerShape(10.dp)).padding(10.dp)
+                  modifier = modifier
+                      .background(BorderDark, RoundedCornerShape(10.dp))
+                      .padding(10.dp)
               ) {
                   Text(label, fontSize = 10.sp, color = TextDim)
-                  Text(value, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                  Spacer(Modifier.height(3.dp))
+                  Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
               }
           }
 
           @Composable
-          fun VersionsScreen(
+          private fun StatusRow(label: String, value: String) {
+              Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween
+              ) {
+                  Text(label, fontSize = 11.sp, color = TextDim)
+                  Text(value, fontSize = 11.sp, color = Color(0xFFD0D0E0), fontFamily = FontFamily.Monospace)
+              }
+          }
+
+          @Composable
+          private fun LandscapeVersions(
               versions: List<McVersion>,
               selected: McVersion,
               onSelect: (McVersion) -> Unit
           ) {
-              LazyColumn(
-                  Modifier.fillMaxSize().padding(16.dp),
-                  verticalArrangement = Arrangement.spacedBy(8.dp)
-              ) {
-                  item {
-                      Text("版本管理", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                      Spacer(Modifier.height(4.dp))
-                      Text("点击版本即可选用", fontSize = 12.sp, color = TextDim)
-                      Spacer(Modifier.height(8.dp))
+              Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                  Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      Column {
+                          Text("版本管理", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                          Text("点击卡片即可切换并返回启动页", fontSize = 11.sp, color = TextDim)
+                      }
+                      Text("已选: ${selected.id}", fontSize = 12.sp, color = MossGreen)
                   }
-                  items(versions) { v ->
-                      val active = v.id == selected.id
-                      ElevatedCard(
-                          modifier = Modifier.fillMaxWidth().clickable { onSelect(v) },
-                          colors = CardDefaults.elevatedCardColors(
-                              containerColor = if (active) Color(0xFF263D1E) else CardDark
-                          )
+
+                  Row(
+                      modifier = Modifier.fillMaxSize(),
+                      horizontalArrangement = Arrangement.spacedBy(12.dp)
+                  ) {
+                      LazyColumn(
+                          modifier = Modifier
+                              .weight(1.1f)
+                              .fillMaxHeight(),
+                          verticalArrangement = Arrangement.spacedBy(8.dp)
                       ) {
-                          Row(
-                              Modifier.padding(14.dp),
-                              verticalAlignment = Alignment.CenterVertically
-                          ) {
-                              Column(Modifier.weight(1f)) {
-                                  Text(v.id, fontWeight = FontWeight.SemiBold)
-                                  Text(v.type, fontSize = 11.sp, color = TextDim)
-                              }
-                              if (v.installed) {
-                                  Text("已安装", fontSize = 11.sp, color = MossGreen)
-                                  Spacer(Modifier.width(8.dp))
-                              }
-                              if (active) {
-                                  Icon(Icons.Default.CheckCircle, null, tint = MossGreen)
-                              }
-                          }
-                      }
-                  }
-              }
-          }
-
-          @Composable
-          fun AccountScreen(username: String, onNameChange: (String) -> Unit) {
-              Column(
-                  Modifier.fillMaxSize().padding(16.dp),
-                  verticalArrangement = Arrangement.spacedBy(12.dp)
-              ) {
-                  Text("账户", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-
-                  ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = CardDark)) {
-                      Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                          Row(verticalAlignment = Alignment.CenterVertically) {
-                              Box(
-                                  Modifier.size(56.dp).background(MossDark, RoundedCornerShape(14.dp)),
-                                  contentAlignment = Alignment.Center
+                          items(versions) { v ->
+                              val active = v.id == selected.id
+                              ElevatedCard(
+                                  modifier = Modifier
+                                      .fillMaxWidth()
+                                      .clickable { onSelect(v) },
+                                  colors = CardDefaults.elevatedCardColors(
+                                      containerColor = if (active) Color(0xFF263D1E) else CardDark
+                                  )
                               ) {
-                                  Text(username.take(1).ifBlank { "S" }, color = Color.White,
-                                      fontWeight = FontWeight.Bold, fontSize = 24.sp)
-                              }
-                              Spacer(Modifier.width(14.dp))
-                              Column {
-                                  Text(username.ifBlank { "未命名" }, fontWeight = FontWeight.SemiBold)
-                                  Text("离线模式", fontSize = 12.sp, color = TextDim)
+                                  Row(
+                                      modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                      verticalAlignment = Alignment.CenterVertically
+                                  ) {
+                                      Column(Modifier.weight(1f)) {
+                                          Text(v.id, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                          Text(v.type, fontSize = 11.sp, color = TextDim)
+                                      }
+                                      if (v.installed) {
+                                          Text("已安装", fontSize = 10.sp, color = MossGreen)
+                                          Spacer(Modifier.width(8.dp))
+                                      }
+                                      if (active) {
+                                          Icon(Icons.Default.CheckCircle, null, tint = MossGreen, modifier = Modifier.size(18.dp))
+                                      }
+                                  }
                               }
                           }
-                          OutlinedTextField(
-                              value = username,
-                              onValueChange = onNameChange,
-                              label = { Text("玩家名") },
-                              singleLine = true,
-                              modifier = Modifier.fillMaxWidth()
-                          )
+                      }
+
+                      ElevatedCard(
+                          modifier = Modifier
+                              .weight(0.9f)
+                              .fillMaxHeight(),
+                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
+                      ) {
+                          Column(
+                              modifier = Modifier.fillMaxSize().padding(16.dp),
+                              verticalArrangement = Arrangement.spacedBy(12.dp)
+                          ) {
+                              Text("当前版本信息", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                              HorizontalDivider(color = BorderDark)
+                              StatusRow("版本号", selected.id)
+                              StatusRow("类型", selected.type)
+                              StatusRow("状态", if (selected.installed) "已就绪（演示数据）" else "未下载（演示数据）")
+                              Spacer(Modifier.weight(1f))
+                              Button(
+                                  onClick = { onSelect(selected) },
+                                  modifier = Modifier.fillMaxWidth(),
+                                  shape = RoundedCornerShape(10.dp)
+                              ) {
+                                  Text("使用此版本")
+                              }
+                          }
                       }
                   }
               }
           }
 
           @Composable
-          fun SettingsScreen(memoryMb: Int, onMemoryChange: (Int) -> Unit) {
-              Column(
-                  Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
-                  verticalArrangement = Arrangement.spacedBy(12.dp)
-              ) {
-                  Text("设置", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+          private fun LandscapeAccount(username: String, onNameChange: (String) -> Unit) {
+              Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                  Text("账户", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
 
-                  ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = CardDark)) {
-                      Column(Modifier.padding(16.dp)) {
-                          Text("内存分配", fontWeight = FontWeight.Medium)
-                          Spacer(Modifier.height(8.dp))
-                          Text("${memoryMb} MB", color = MossGreen, fontWeight = FontWeight.SemiBold)
-                          Slider(
-                              value = memoryMb.toFloat(),
-                              onValueChange = { onMemoryChange(it.toInt() / 256 * 256) },
-                              valueRange = 512f..8192f,
-                              steps = 29
-                          )
-                          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                              Text("512MB", fontSize = 11.sp, color = TextDim)
-                              Text("8192MB", fontSize = 11.sp, color = TextDim)
+                  Row(
+                      modifier = Modifier.fillMaxWidth().weight(1f),
+                      horizontalArrangement = Arrangement.spacedBy(12.dp)
+                  ) {
+                      ElevatedCard(
+                          modifier = Modifier.weight(1f).fillMaxHeight(),
+                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
+                      ) {
+                          Column(
+                              modifier = Modifier.fillMaxSize().padding(16.dp),
+                              verticalArrangement = Arrangement.spacedBy(12.dp)
+                          ) {
+                              Row(verticalAlignment = Alignment.CenterVertically) {
+                                  Box(
+                                      modifier = Modifier
+                                          .size(56.dp)
+                                          .background(MossDark, RoundedCornerShape(14.dp)),
+                                      contentAlignment = Alignment.Center
+                                  ) {
+                                      Text(username.take(1).ifBlank { "S" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                                  }
+                                  Spacer(Modifier.width(14.dp))
+                                  Column {
+                                      Text(username.ifBlank { "未命名" }, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                                      Text("离线模式 · 本地 UUID", fontSize = 11.sp, color = TextDim)
+                                  }
+                              }
+                              OutlinedTextField(
+                                  value = username,
+                                  onValueChange = onNameChange,
+                                  label = { Text("玩家名") },
+                                  singleLine = true,
+                                  modifier = Modifier.fillMaxWidth()
+                              )
+                              Text(
+                                  "离线 UUID 使用 Java 标准 MD5 算法生成（OfflinePlayer:名字），用于本地存档区分。",
+                                  fontSize = 10.sp,
+                                  color = TextDim,
+                                  lineHeight = 15.sp
+                              )
+                          }
+                      }
+
+                      ElevatedCard(
+                          modifier = Modifier.weight(1f).fillMaxHeight(),
+                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
+                      ) {
+                          Column(
+                              modifier = Modifier.fillMaxSize().padding(16.dp),
+                              verticalArrangement = Arrangement.spacedBy(10.dp)
+                          ) {
+                              Text("账户信息", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                              HorizontalDivider(color = BorderDark)
+                              StatusRow("账户类型", "Offline / 离线")
+                              StatusRow("玩家名", username.ifBlank { "Steve" })
+                              Spacer(Modifier.height(4.dp))
+                              Text("UUID", fontSize = 10.sp, color = TextDim)
+                              Text(
+                                  offlineUuid(username.ifBlank { "Steve" }),
+                                  fontFamily = FontFamily.Monospace,
+                                  fontSize = 11.sp,
+                                  color = MossGreen
+                              )
+                              Spacer(Modifier.weight(1f))
+                              Text(
+                                  "后续可在此扩展微软正版登录与皮肤/披风管理。",
+                                  fontSize = 10.sp,
+                                  color = TextDim
+                              )
                           }
                       }
                   }
+              }
+          }
 
-                  ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = CardDark)) {
-                      Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                          Text("游戏目录", fontWeight = FontWeight.Medium)
-                          Text("files/mcl/game", fontSize = 12.sp, color = TextDim)
-                          HorizontalDivider(color = BorderDark)
-                          Text("Java 运行时", fontWeight = FontWeight.Medium)
-                          Text("后续版本接入 JRE 解压", fontSize = 12.sp, color = TextDim)
-                          HorizontalDivider(color = BorderDark)
-                          Text("渲染器", fontWeight = FontWeight.Medium)
-                          Text("后续接入 JNI / MobileGlues", fontSize = 12.sp, color = TextDim)
+          @Composable
+          private fun LandscapeSettings(memoryMb: Int, onMemoryChange: (Int) -> Unit) {
+              Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                  Text("启动设置", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+
+                  Row(
+                      modifier = Modifier.fillMaxWidth().weight(1f),
+                      horizontalArrangement = Arrangement.spacedBy(12.dp)
+                  ) {
+                      ElevatedCard(
+                          modifier = Modifier.weight(1f).fillMaxHeight(),
+                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
+                      ) {
+                          Column(
+                              modifier = Modifier.fillMaxSize().padding(16.dp),
+                              verticalArrangement = Arrangement.spacedBy(10.dp)
+                          ) {
+                              Text("内存分配", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                              Text("${memoryMb} MB", fontSize = 22.sp, color = MossGreen, fontWeight = FontWeight.Bold)
+                              Slider(
+                                  value = memoryMb.toFloat(),
+                                  onValueChange = { onMemoryChange((it.toInt() / 256).coerceAtLeast(2) * 256) },
+                                  valueRange = 512f..8192f,
+                                  steps = 29
+                              )
+                              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                  Text("512 MB", fontSize = 10.sp, color = TextDim)
+                                  Text("8192 MB", fontSize = 10.sp, color = TextDim)
+                              }
+                              Text(
+                                  "建议根据手机剩余运存选择：4G 机型选 1024~2048MB，6G 以上可选 2048~4096MB。",
+                                  fontSize = 10.sp,
+                                  color = TextDim,
+                                  lineHeight = 15.sp
+                              )
+                          }
+                      }
+
+                      ElevatedCard(
+                          modifier = Modifier.weight(1f).fillMaxHeight(),
+                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
+                      ) {
+                          Column(
+                              modifier = Modifier.fillMaxSize().padding(16.dp),
+                              verticalArrangement = Arrangement.spacedBy(10.dp)
+                          ) {
+                              Text("运行环境", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                              HorizontalDivider(color = BorderDark)
+                              StatusRow("游戏目录", "files/mcl/game")
+                              StatusRow("Java 运行时", "待接入 (0.0.4)")
+                              StatusRow("启动核心", "待接入 JNI")
+                              StatusRow("渲染后端", "OpenGL ES / 待定")
+                              StatusRow("横屏方向", "sensorLandscape")
+                              Spacer(Modifier.weight(1f))
+                              Text(
+                                  "下一阶段：联网拉取真实版本清单 + 下载 client.jar/libraries/assets + 解压 natives。",
+                                  fontSize = 10.sp,
+                                  color = TextDim,
+                                  lineHeight = 15.sp
+                              )
+                          }
                       }
                   }
               }
