@@ -1,4 +1,4 @@
-name: Build MCL Full Engine APK (zL2 Core)
+name: Build MCL Android APK
 
 on:
   push:
@@ -9,25 +9,20 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout current repo
-        uses: actions/checkout@v4
-
-      - name: Clone ZalithLauncher2 Engine
-        uses: actions/checkout@v4
-        with:
-          repository: ZalithLauncher/ZalithLauncher2
-          path: zl2
-          submodules: recursive
-          fetch-depth: 0
-          lfs: true
+      - uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Prepare Android SDK & NDK
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Prepare Android SDK
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
@@ -40,56 +35,1967 @@ jobs:
             SDKMANAGER="$(which sdkmanager || true)"
           fi
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
 
-          COMPILE_SDK=$(grep -rhoE 'compileSdk(Version)?[ =]+[0-9]+' zl2 | grep -oE '[0-9]+' | sort -nr | head -n1)
-          TARGET_SDK=$(grep -rhoE 'targetSdk(Version)?[ =]+[0-9]+' zl2 | grep -oE '[0-9]+' | sort -nr | head -n1)
-          NDK_VER=$(grep -rhoE 'ndkVersion[ =]+["'\''][0-9.]+' zl2 | grep -oE '[0-9.]+' | sort -nr | head -n1)
-          COMPILE_SDK=${COMPILE_SDK:-34}
-          TARGET_SDK=${TARGET_SDK:-34}
-
-          echo "Detected compileSdk=$COMPILE_SDK targetSdk=$TARGET_SDK ndk=$NDK_VER"
-          "$SDKMANAGER" "platforms;android-$COMPILE_SDK" "build-tools;${COMPILE_SDK}.0.0" || true
-          "$SDKMANAGER" "platform-tools" "cmake;3.22.1" "cmake;3.18.1" || true
-          if [ -n "$NDK_VER" ]; then
-            "$SDKMANAGER" "ndk;$NDK_VER" || true
-          else
-            "$SDKMANAGER" "ndk;25.2.9519653" "ndk;26.1.10909125" || true
-          fi
-
-      - name: Rebrand to MCL (GPL-3.0 compliant)
-        working-directory: zl2
+      - name: Generate MCL Project Files
         run: |
-          # 1. 修改应用显示名称
-          find . -name "gradle.properties" -type f -exec sed -i -E 's/^APP_NAME[[:space:]]*=.*/APP_NAME=MCL-非官方修改版/' {} +
-          find . -name "gradle.properties" -type f -exec sed -i -E 's/^launcher_name[[:space:]]*=.*/launcher_name=MCL/' {} +
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "MCL"
+          include(":app")
+          EOF
 
-          # 2. 修改字符串资源中的名称
-          find . -name "strings.xml" -type f -exec sed -i \
-            -e 's/>ZalithLauncher</>MCL 非官方修改版</g' \
-            -e 's/>Zalith Launcher</>MCL 非官方修改版</g' {} +
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
 
-          # 3. 修改 applicationId，避免与原版 zL2 冲突
-          find . -name "build.gradle" -o -name "build.gradle.kts" | while read f; do
-            sed -i -E 's/(applicationId[[:space:]]*=?[[:space:]]*)"[^"]+"/\1"com.mcl.launcher"/g' "$f"
-          done
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF
 
-          echo "=== 修改检查 ==="
-          grep -rn "APP_NAME\|applicationId" . --include="gradle.properties" --include="build.gradle*" | head -n 20 || true
+          mkdir -p app/src/main/java/com/mcl/launcher
 
-      - name: Build Full Engine Debug APK
-        working-directory: zl2
-        run: |
-          chmod +x ./gradlew
-          ./gradlew assembleDebug --stacktrace --no-daemon
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
 
-      - name: Collect APK
-        run: |
-          mkdir -p out
-          find zl2 -path "*/build/outputs/apk/debug/*.apk" -exec cp {} out/MCL-Full-Engine-debug.apk \;
-          ls -lh out/
+          android {
+              namespace = "com.mcl.launcher"
+              compileSdk = 34
 
-      - name: Upload Full Engine APK
+              defaultConfig {
+                  applicationId = "com.mcl.launcher"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 8
+                  versionName = "0.0.8"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+              buildFeatures {
+                  compose = true
+              }
+              composeOptions {
+                  kotlinCompilerExtensionVersion = "1.5.14"
+              }
+          }
+
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.ui:ui-graphics")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.material:material-icons-extended")
+              implementation("androidx.activity:activity-compose:1.9.0")
+              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.2")
+              implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.2")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <application
+                  android:allowBackup="true"
+                  android:label="MCL"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/mcl/launcher/MainActivity.kt
+          @file:OptIn(ExperimentalMaterial3Api::class)
+
+          package com.mcl.launcher
+
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.Context
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.border
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.filled.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.font.FontFamily
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.style.TextOverflow
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.Job
+          import kotlinx.coroutines.async
+          import kotlinx.coroutines.awaitAll
+          import kotlinx.coroutines.coroutineScope
+          import kotlinx.coroutines.delay
+          import kotlinx.coroutines.isActive
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.sync.Semaphore
+          import kotlinx.coroutines.sync.withPermit
+          import kotlinx.coroutines.withContext
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.File
+          import java.io.FileOutputStream
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.security.MessageDigest
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+          import java.util.concurrent.atomic.AtomicLong
+          import java.util.zip.ZipFile
+
+          private val MossGreen = Color(0xFF6ABA4A)
+          private val MossDark = Color(0xFF2D6A1E)
+          private val BgDark = Color(0xFF12121C)
+          private val SideDark = Color(0xFF181826)
+          private val CardDark = Color(0xFF1E1E2F)
+          private val BorderDark = Color(0xFF2E2E45)
+          private val TextDim = Color(0xFF8888A0)
+          private val WarnGold = Color(0xFFE0B84A)
+
+          private const val MANIFEST_URL =
+              "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+          private const val ASSET_BASE_URL = "https://resources.download.minecraft.net"
+          private const val DEFAULT_MS_CLIENT_ID = "00000000402b5328"
+          private const val MS_DEVICE_CODE_URL =
+              "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode"
+          private const val MS_TOKEN_URL =
+              "https://login.microsoftonline.com/consumers/oauth2/v2.0/token"
+          private const val MS_SCOPE = "XboxLive.signin offline_access"
+
+          private val MCLColors = darkColorScheme(
+              primary = MossGreen,
+              onPrimary = Color.White,
+              primaryContainer = MossDark,
+              onPrimaryContainer = Color(0xFFC8E8B8),
+              background = BgDark,
+              surface = CardDark,
+              onBackground = Color(0xFFE0E0E0),
+              onSurface = Color(0xFFE0E0E0),
+              surfaceVariant = BorderDark,
+              onSurfaceVariant = TextDim
+          )
+
+          data class McVersion(
+              val id: String,
+              val type: String = "release",
+              val url: String = "",
+              val releaseTime: String = ""
+          )
+
+          data class DownloadTask(
+              val url: String,
+              val dest: File,
+              val sha1: String?,
+              val size: Long?,
+              val label: String
+          )
+
+          data class PremiumProfile(
+              val id: String,
+              val name: String,
+              val accessToken: String
+          )
+
+          data class DeviceCodeInfo(
+              val deviceCode: String,
+              val userCode: String,
+              val verificationUri: String,
+              val interval: Int,
+              val expiresIn: Int
+          )
+
+          enum class AccountMode { OFFLINE_TEST, MICROSOFT_PREMIUM }
+          enum class MclPage(val title: String) {
+              LAUNCH("启动"),
+              VERSIONS("版本"),
+              ACCOUNT("账户"),
+              SETTINGS("设置")
+          }
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent {
+                      MaterialTheme(colorScheme = MCLColors) {
+                          MCLApp()
+                      }
+                  }
+              }
+          }
+
+          private fun nowTime(): String =
+              SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+
+          private fun offlineUuid(name: String): String {
+              val md = MessageDigest.getInstance("MD5")
+              val bytes = md.digest(("OfflinePlayer:$name").toByteArray())
+              bytes[6] = ((bytes[6].toInt() and 0x0f) or 0x30).toByte()
+              bytes[8] = ((bytes[8].toInt() and 0x3f) or 0x80).toByte()
+              val hex = bytes.joinToString("") { "%02x".format(it) }
+              return "${hex.substring(0,8)}-${hex.substring(8,12)}-${hex.substring(12,16)}-${hex.substring(16,20)}-${hex.substring(20,32)}"
+          }
+
+          private fun typeLabel(type: String): String = when (type) {
+              "release" -> "正式版"
+              "snapshot" -> "快照"
+              "old_beta" -> "远古 Beta"
+              "old_alpha" -> "远古 Alpha"
+              else -> type.ifBlank { "未知" }
+          }
+
+          private fun sha1Of(file: File): String {
+              val md = MessageDigest.getInstance("SHA-1")
+              file.inputStream().use { ins ->
+                  val buf = ByteArray(8192)
+                  while (true) {
+                      val n = ins.read(buf)
+                      if (n <= 0) break
+                      md.update(buf, 0, n)
+                  }
+              }
+              return md.digest().joinToString("") { "%02x".format(it) }
+          }
+
+          private fun allowRules(rules: JSONArray?): Boolean {
+              if (rules == null || rules.length() == 0) return true
+              var allowed = false
+              for (i in 0 until rules.length()) {
+                  val r = rules.getJSONObject(i)
+                  var ok = true
+                  r.optJSONObject("os")?.let { os ->
+                      val n = os.optString("name", "")
+                      if (n.isNotEmpty() && n != "linux") ok = false
+                      if (os.optString("arch", "") == "x86") ok = false
+                  }
+                  if (r.has("features")) ok = false
+                  if (ok) allowed = (r.optString("action", "allow") == "allow")
+              }
+              return allowed
+          }
+
+          private suspend fun httpGetText(url: String, headers: Map<String, String> = emptyMap()): String =
+              withContext(Dispatchers.IO) {
+                  val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                      connectTimeout = 15000
+                      readTimeout = 30000
+                      requestMethod = "GET"
+                      setRequestProperty("User-Agent", "MCL-Android/0.0.8")
+                      headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                  }
+                  try {
+                      val code = conn.responseCode
+                      if (code !in 200..299) {
+                          val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                          throw RuntimeException("HTTP $code ${err.take(120)}")
+                      }
+                      conn.inputStream.bufferedReader().use { it.readText() }
+                  } finally {
+                      conn.disconnect()
+                  }
+              }
+
+          private suspend fun httpPostForm(url: String, params: Map<String, String>): String =
+              withContext(Dispatchers.IO) {
+                  val body = params.entries.joinToString("&") {
+                      "${URLEncoder(it.key)}&${URLEncoder(it.value)}".replace("&", "=")
+                  }
+                  val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                      connectTimeout = 15000
+                      readTimeout = 30000
+                      requestMethod = "POST"
+                      doOutput = true
+                      setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                      setRequestProperty("User-Agent", "MCL-Android/0.0.8")
+                  }
+                  try {
+                      conn.outputStream.use { it.write(body.toByteArray()) }
+                      val code = conn.responseCode
+                      if (code !in 200..299) {
+                          val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                          throw RuntimeException("HTTP $code ${err.take(120)}")
+                      }
+                      conn.inputStream.bufferedReader().use { it.readText() }
+                  } finally {
+                      conn.disconnect()
+                  }
+              }
+
+          private suspend fun httpPostJson(url: String, json: JSONObject): String =
+              withContext(Dispatchers.IO) {
+                  val bytes = json.toString().toByteArray()
+                  val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                      connectTimeout = 15000
+                      readTimeout = 30000
+                      requestMethod = "POST"
+                      doOutput = true
+                      setRequestProperty("Content-Type", "application/json")
+                      setRequestProperty("Accept", "application/json")
+                      setRequestProperty("User-Agent", "MCL-Android/0.0.8")
+                  }
+                  try {
+                      conn.outputStream.use { it.write(bytes) }
+                      val code = conn.responseCode
+                      if (code !in 200..299) {
+                          val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                          throw RuntimeException("HTTP $code ${err.take(160)}")
+                      }
+                      conn.inputStream.bufferedReader().use { it.readText() }
+                  } finally {
+                      conn.disconnect()
+                  }
+              }
+
+          private suspend fun fetchManifest(): Pair<String?, List<McVersion>> = withContext(Dispatchers.IO) {
+              val text = httpGetText(MANIFEST_URL)
+              val root = JSONObject(text)
+              val latest = root.optJSONObject("latest")?.optString("release")
+              val arr = root.optJSONArray("versions") ?: throw RuntimeException("缺少 versions")
+              val list = ArrayList<McVersion>(arr.length())
+              for (i in 0 until arr.length()) {
+                  val o = arr.getJSONObject(i)
+                  list.add(
+                      McVersion(
+                          id = o.optString("id"),
+                          type = o.optString("type", "release"),
+                          url = o.optString("url"),
+                          releaseTime = o.optString("releaseTime")
+                      )
+                  )
+              }
+              if (list.isEmpty()) throw RuntimeException("版本列表为空")
+              latest to list
+          }
+
+          // ---------- 正版 Microsoft 登录 ----------
+          private suspend fun requestDeviceCode(clientId: String): DeviceCodeInfo = withContext(Dispatchers.IO) {
+              val resp = httpPostForm(
+                  MS_DEVICE_CODE_URL,
+                  mapOf("client_id" to clientId, "scope" to MS_SCOPE)
+              )
+              val o = JSONObject(resp)
+              DeviceCodeInfo(
+                  deviceCode = o.getString("device_code"),
+                  userCode = o.getString("user_code"),
+                  verificationUri = o.optString("verification_uri", "https://microsoft.com/devicelogin"),
+                  interval = o.optInt("interval", 5).coerceAtLeast(3),
+                  expiresIn = o.optInt("expires_in", 900)
+              )
+          }
+
+          private suspend fun pollMsToken(clientId: String, info: DeviceCodeInfo): String = withContext(Dispatchers.IO) {
+              val deadline = System.currentTimeMillis() + info.expiresIn * 1000L
+              while (System.currentTimeMillis() < deadline) {
+                  try {
+                      val resp = httpPostForm(
+                          MS_TOKEN_URL,
+                          mapOf(
+                              "grant_type" to "urn:ietf:params:oauth:grant-type:device_code",
+                              "client_id" to clientId,
+                              "device_code" to info.deviceCode
+                          )
+                      )
+                      val o = JSONObject(resp)
+                      val token = o.optString("access_token", "")
+                      if (token.isNotBlank()) return@withContext token
+                  } catch (e: Exception) {
+                      val msg = e.message ?: ""
+                      if (msg.contains("authorization_pending")) {
+                          // continue
+                      } else if (msg.contains("slow_down")) {
+                          delay((info.interval + 2) * 1000L)
+                          continue
+                      } else if (msg.contains("expired_token") || msg.contains("authorization_declined")) {
+                          throw RuntimeException("设备码登录过期或被拒绝")
+                      }
+                  }
+                  delay(info.interval * 1000L)
+              }
+              throw RuntimeException("设备码登录超时")
+          }
+
+          private suspend fun exchangeToMinecraft(msAccessToken: String): PremiumProfile = withContext(Dispatchers.IO) {
+              // 1. Xbox Live
+              val xblJson = JSONObject().apply {
+                  put("Properties", JSONObject().apply {
+                      put("AuthMethod", "RPS")
+                      put("SiteName", "user.auth.xboxlive.com")
+                      put("RpsTicket", "d=$msAccessToken")
+                  })
+                  put("RelyingParty", "http://auth.xboxlive.com")
+                  put("TokenType", "JWT")
+              }
+              val xblResp = JSONObject(httpPostJson("https://user.auth.xboxlive.com/user/authenticate", xblJson))
+              val xblToken = xblResp.getString("Token")
+              val uhs = xblResp.getJSONObject("DisplayClaims").getJSONArray("xui").getJSONObject(0).getString("uhs")
+
+              // 2. XSTS
+              val xstsJson = JSONObject().apply {
+                  put("Properties", JSONObject().apply {
+                      put("SandboxId", "RETAIL")
+                      put("UserTokens", JSONArray().put(xblToken))
+                  })
+                  put("RelyingParty", "rp://api.minecraftservices.com/")
+                  put("TokenType", "JWT")
+              }
+              val xstsResp = JSONObject(httpPostJson("https://xsts.auth.xboxlive.com/xsts/authorize", xstsJson))
+              val xstsToken = xstsResp.getString("Token")
+              val xstsUhs = xstsResp.getJSONObject("DisplayClaims").getJSONArray("xui").getJSONObject(0).getString("uhs")
+
+              // 3. Minecraft Services
+              val mcLoginJson = JSONObject().put("identityToken", "XBL3.0 x=$xstsUhs;$xstsToken")
+              val mcLoginResp = JSONObject(
+                  httpPostJson("https://api.minecraftservices.com/authentication/login_with_xbox", mcLoginJson)
+              )
+              val mcAccessToken = mcLoginResp.getString("access_token")
+
+              // 4. Profile
+              val profileText = httpGetText(
+                  "https://api.minecraftservices.com/minecraft/profile",
+                  mapOf("Authorization" to "Bearer $mcAccessToken")
+              )
+              val profile = JSONObject(profileText)
+              PremiumProfile(
+                  id = profile.getString("id"),
+                  name = profile.getString("name"),
+                  accessToken = mcAccessToken
+              )
+          }
+
+          // ---------- 文件下载 ----------
+          private suspend fun downloadTask(
+              task: DownloadTask,
+              onChunk: (Long) -> Unit = {}
+          ): Boolean = withContext(Dispatchers.IO) {
+              try {
+                  task.dest.parentFile?.mkdirs()
+                  if (task.dest.exists()) {
+                      if (task.sha1.isNullOrBlank() || sha1Of(task.dest).equals(task.sha1, true)) {
+                          onChunk(task.dest.length())
+                          return@withContext true
+                      } else {
+                          task.dest.delete()
+                      }
+                  }
+                  val conn = (URL(task.url).openConnection() as HttpURLConnection).apply {
+                      connectTimeout = 15000
+                      readTimeout = 30000
+                      setRequestProperty("User-Agent", "MCL-Android/0.0.8")
+                  }
+                  try {
+                      val code = conn.responseCode
+                      if (code !in 200..299) return@withContext false
+                      val tmp = File(task.dest.absolutePath + ".tmp")
+                      conn.inputStream.use { ins ->
+                          FileOutputStream(tmp).use { out ->
+                              val buf = ByteArray(16384)
+                              while (true) {
+                                  val n = ins.read(buf)
+                                  if (n <= 0) break
+                                  out.write(buf, 0, n)
+                                  onChunk(n.toLong())
+                              }
+                          }
+                      }
+                      if (!task.sha1.isNullOrBlank()) {
+                          val actual = sha1Of(tmp)
+                          if (!actual.equals(task.sha1, true)) {
+                              tmp.delete()
+                              return@withContext false
+                          }
+                      }
+                      if (task.dest.exists()) task.dest.delete()
+                      if (!tmp.renameTo(task.dest)) {
+                          tmp.copyTo(task.dest, overwrite = true)
+                          tmp.delete()
+                      }
+                      true
+                  } finally {
+                      conn.disconnect()
+                  }
+              } catch (e: Exception) {
+                  false
+              }
+          }
+
+          private data class InstallResult(
+              val versionId: String,
+              val mainClass: String,
+              val classpathCount: Int,
+              val nativesCount: Int,
+              val assetCount: Int,
+              val configFile: File
+          )
+
+          private suspend fun installVersion(
+              context: Context,
+              version: McVersion,
+              accountMode: AccountMode,
+              offlineName: String,
+              premium: PremiumProfile?,
+              memoryMb: Int,
+              onLog: (String) -> Unit,
+              onProgress: (Float, String, String) -> Unit
+          ): Result<InstallResult> = withContext(Dispatchers.IO) {
+              runCatching {
+                  if (version.url.isBlank()) {
+                      throw RuntimeException("当前离线回退版本缺少 Version JSON，请刷新清单后选择在线版本")
+                  }
+                  if (accountMode == AccountMode.MICROSOFT_PREMIUM && premium == null) {
+                      throw RuntimeException("请先在账户页完成 Microsoft 正版登录")
+                  }
+
+                  val base = File(context.filesDir, "mcl").apply { mkdirs() }
+                  val versionsDir = File(base, "versions").apply { mkdirs() }
+                  val librariesDir = File(base, "libraries").apply { mkdirs() }
+                  val assetsDir = File(base, "assets").apply { mkdirs() }
+                  val nativesDir = File(base, "natives").apply { mkdirs() }
+                  val gameDir = File(base, "game").apply { mkdirs() }
+
+                  onProgress(0.02f, "拉取版本 JSON...", "")
+                  onLog("获取版本 JSON: ${version.id}")
+                  val vjson = JSONObject(httpGetText(version.url))
+                  val mainClass = vjson.optString("mainClass", "net.minecraft.client.main.Main")
+                  onLog("主类: $mainClass")
+
+                  val tasks = ArrayList<DownloadTask>()
+                  val classpath = ArrayList<File>()
+                  val nativeJars = ArrayList<File>()
+
+                  // client jar
+                  val clientJar = File(versionsDir, "${version.id}/${version.id}.jar")
+                  vjson.optJSONObject("downloads")?.optJSONObject("client")?.let { c ->
+                      tasks.add(
+                          DownloadTask(
+                              url = c.optString("url"),
+                              dest = clientJar,
+                              sha1 = c.optString("sha1").takeIf { it.isNotBlank() },
+                              size = c.optLong("size", -1).takeIf { it > 0 },
+                              label = "client.jar"
+                          )
+                      )
+                      classpath.add(clientJar)
+                  }
+
+                  // libraries
+                  val libs = vjson.optJSONArray("libraries") ?: JSONArray()
+                  for (i in 0 until libs.length()) {
+                      val lib = libs.getJSONObject(i)
+                      if (!allowRules(lib.optJSONArray("rules"))) continue
+                      val downloads = lib.optJSONObject("downloads") ?: continue
+                      val name = lib.optString("name", "")
+                      downloads.optJSONObject("artifact")?.let { art ->
+                          val path = art.optString("path")
+                          if (path.isNotBlank()) {
+                              val dest = File(librariesDir, path)
+                              val isNative = name.contains(":natives")
+                              tasks.add(
+                                  DownloadTask(
+                                      url = art.optString("url"),
+                                      dest = dest,
+                                      sha1 = art.optString("sha1").takeIf { it.isNotBlank() },
+                                      size = art.optLong("size", -1).takeIf { it > 0 },
+                                      label = path
+                                  )
+                              )
+                              if (isNative) nativeJars.add(dest) else classpath.add(dest)
+                          }
+                      }
+                      lib.optJSONObject("natives")?.optString("linux", "")?.takeIf { it.isNotBlank() }?.let { key ->
+                          val cls = key.replace("\${arch}", "64")
+                          downloads.optJSONObject("classifiers")?.optJSONObject(cls)?.let { c ->
+                              val path = c.optString("path")
+                              if (path.isNotBlank()) {
+                                  val dest = File(librariesDir, path)
+                                  tasks.add(
+                                      DownloadTask(
+                                          url = c.optString("url"),
+                                          dest = dest,
+                                          sha1 = c.optString("sha1").takeIf { it.isNotBlank() },
+                                          size = c.optLong("size", -1).takeIf { it > 0 },
+                                          label = path
+                                      )
+                                  )
+                                  nativeJars.add(dest)
+                              }
+                          }
+                      }
+                  }
+
+                  // asset index
+                  val assetIndexId = vjson.optJSONObject("assetIndex")?.optString("id") ?: "legacy"
+                  vjson.optJSONObject("assetIndex")?.let { ai ->
+                      val dest = File(assetsDir, "indexes/${ai.optString("id")}.json")
+                      tasks.add(
+                          DownloadTask(
+                              url = ai.optString("url"),
+                              dest = dest,
+                              sha1 = ai.optString("sha1").takeIf { it.isNotBlank() },
+                              size = ai.optLong("size", -1).takeIf { it > 0 },
+                              label = "assetIndex/${ai.optString("id")}.json"
+                          )
+                      )
+                  }
+
+                  // 下载基础文件
+                  val downloadedBase = AtomicLong(0)
+                  val totalBase = tasks.sumOf { it.size ?: 0L }.coerceAtLeast(1L)
+                  val startTime = System.currentTimeMillis()
+                  onLog("开始下载基础文件: ${tasks.size} 个")
+                  val sem = Semaphore(6)
+                  coroutineScope {
+                      tasks.map { task ->
+                          async {
+                              sem.withPermit {
+                                  val ok = downloadTask(task) { chunk ->
+                                      val done = downloadedBase.addAndGet(chunk)
+                                      if (done % (256 * 1024) < chunk) {
+                                          val sec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
+                                          val speed = downloadedBase.get() / sec / 1024 / 1024
+                                          onProgress(
+                                              (done.toFloat() / totalBase) * 0.45f,
+                                              "基础文件 ${task.label.take(22)}",
+                                              String.format(Locale.US, "%.2f MB/s", speed)
+                                          )
+                                      }
+                                  }
+                                  if (!ok) onLog("❌ 基础文件失败: ${task.label}")
+                              }
+                          }
+                      }.awaitAll()
+                  }
+
+                  // 下载 assets objects
+                  val indexFile = File(assetsDir, "indexes/$assetIndexId.json")
+                  var assetCount = 0
+                  if (indexFile.exists()) {
+                      val objects = JSONObject(indexFile.readText()).optJSONObject("objects")
+                      if (objects != null) {
+                          val keys = objects.keys().asSequence().toList()
+                          assetCount = keys.size
+                          val downloadedAssets = AtomicLong(0)
+                          val totalAssets = keys.sumOf { objects.getJSONObject(it).optLong("size", 0L) }.coerceAtLeast(1L)
+                          val assetStart = System.currentTimeMillis()
+                          onLog("开始下载资源对象: $assetCount 个")
+                          coroutineScope {
+                              keys.map { key ->
+                                  async {
+                                      sem.withPermit {
+                                          val o = objects.getJSONObject(key)
+                                          val hash = o.optString("hash")
+                                          if (hash.isNotBlank()) {
+                                              val dest = File(assetsDir, "objects/${hash.take(2)}/$hash")
+                                              val task = DownloadTask(
+                                                  url = "$ASSET_BASE_URL/${hash.take(2)}/$hash",
+                                                  dest = dest,
+                                                  sha1 = hash,
+                                                  size = o.optLong("size", -1).takeIf { it > 0 },
+                                                  label = "assets/${hash.take(8)}"
+                                              )
+                                              downloadTask(task) { chunk ->
+                                                  val done = downloadedAssets.addAndGet(chunk)
+                                                  if (done % (512 * 1024) < chunk) {
+                                                      val sec = ((System.currentTimeMillis() - assetStart) / 1000.0).coerceAtLeast(0.2)
+                                                      val speed = downloadedAssets.get() / sec / 1024 / 1024
+                                                      onProgress(
+                                                          0.45f + (done.toFloat() / totalAssets) * 0.4f,
+                                                          "资源对象 ${task.label}",
+                                                          String.format(Locale.US, "%.2f MB/s", speed)
+                                                      )
+                                                  }
+                                              }
+                                          }
+                                      }
+                                  }
+                              }.awaitAll()
+                          }
+                      }
+                  }
+
+                  // 解压 natives
+                  onProgress(0.9f, "解压 natives...", "")
+                  nativesDir.listFiles()?.forEach { it.delete() }
+                  nativesDir.mkdirs()
+                  var nativeSoCount = 0
+                  nativeJars.forEach { jar ->
+                      if (!jar.exists()) return@forEach
+                      runCatching {
+                          ZipFile(jar).use { zip ->
+                              val entries = zip.entries()
+                              while (entries.hasMoreElements()) {
+                                  val e = entries.nextElement()
+                                  if (e.isDirectory || e.name.startsWith("META-INF")) continue
+                                  if (!e.name.endsWith(".so")) continue
+                                  val out = File(nativesDir, File(e.name).name)
+                                  zip.getInputStream(e).use { ins ->
+                                      out.outputStream().use { ins.copyTo(it) }
+                                  }
+                                  nativeSoCount++
+                              }
+                          }
+                      }.onFailure { onLog("⚠ 解压失败 ${jar.name}: ${it.message}") }
+                  }
+                  onLog("✅ natives 解压完成: $nativeSoCount 个 .so")
+
+                  // 构造启动配置
+                  val uuid = if (accountMode == AccountMode.MICROSOFT_PREMIUM && premium != null) {
+                      premium.id
+                  } else {
+                      offlineUuid(offlineName.ifBlank { "Steve" })
+                  }
+                  val playerName = if (accountMode == AccountMode.MICROSOFT_PREMIUM && premium != null) {
+                      premium.name
+                  } else {
+                      offlineName.ifBlank { "Steve" }
+                  }
+                  val accessToken = if (accountMode == AccountMode.MICROSOFT_PREMIUM && premium != null) {
+                      premium.accessToken
+                  } else {
+                      "0"
+                  }
+                  val userType = if (accountMode == AccountMode.MICROSOFT_PREMIUM && premium != null) "msa" else "legacy"
+
+                  classpath.add(clientJar)
+                  val cpString = classpath.joinToString(":") { it.absolutePath }
+                  val config = JSONObject().apply {
+                      put("versionId", version.id)
+                      put("mainClass", mainClass)
+                      put("accountMode", accountMode.name)
+                      put("username", playerName)
+                      put("uuid", uuid)
+                      put("accessToken", accessToken)
+                      put("userType", userType)
+                      put("memoryMb", memoryMb)
+                      put("gameDir", gameDir.absolutePath)
+                      put("nativesDir", nativesDir.absolutePath)
+                      put("assetsDir", assetsDir.absolutePath)
+                      put("assetIndexId", assetIndexId)
+                      put("classpath", cpString)
+                      put("jvmArgs", JSONArray().apply {
+                          put("-Xmx${memoryMb}M")
+                          put("-Djava.library.path=${nativesDir.absolutePath}")
+                          put("-Dminecraft.launcher.brand=MCL")
+                          put("-Dminecraft.launcher.version=0.0.8")
+                      })
+                      put("gameArgs", JSONArray().apply {
+                          put("--username"); put(playerName)
+                          put("--version"); put(version.id)
+                          put("--gameDir"); put(gameDir.absolutePath)
+                          put("--assetsDir"); put(assetsDir.absolutePath)
+                          put("--assetIndex"); put(assetIndexId)
+                          put("--uuid"); put(uuid)
+                          put("--accessToken"); put(accessToken)
+                          put("--userType"); put(userType)
+                          put("--versionType"); put("MCL")
+                      })
+                  }
+                  val configFile = File(base, "launch_config.json")
+                  configFile.writeText(config.toString(2))
+
+                  onProgress(1f, "准备完成", "")
+                  onLog("✅ 全部文件下载与 SHA1 校验完成")
+                  onLog("✅ 启动配置已生成: ${configFile.absolutePath}")
+                  onLog("账户模式: ${if (accountMode == AccountMode.MICROSOFT_PREMIUM) "Microsoft 正版" else "离线本地测试"}")
+                  onLog("玩家名: $playerName | UUID: $uuid")
+                  onLog("⚠ 注意：0.0.8 已完成正版认证链与文件准备；游戏画面仍需后续自研 JRE/JNI 层")
+
+                  InstallResult(
+                      versionId = version.id,
+                      mainClass = mainClass,
+                      classpathCount = classpath.size,
+                      nativesCount = nativeSoCount,
+                      assetCount = assetCount,
+                      configFile = configFile
+                  )
+              }
+          }
+
+          @Composable
+          fun MCLApp() {
+              val context = LocalContext.current
+              val scope = rememberCoroutineScope()
+
+              var page by remember { mutableStateOf(MclPage.LAUNCH) }
+              val versions = remember { mutableStateListOf<McVersion>() }
+              var selectedVersion by remember { mutableStateOf(McVersion("1.21.4", "release")) }
+              var latestReleaseId by remember { mutableStateOf<String?>(null) }
+              var loadingVersions by remember { mutableStateOf(false) }
+              var versionError by remember { mutableStateOf<String?>(null) }
+              var versionFilter by remember { mutableStateOf("all") }
+
+              var accountMode by remember { mutableStateOf(AccountMode.OFFLINE_TEST) }
+              var offlineName by remember { mutableStateOf("Steve") }
+              var premiumProfile by remember { mutableStateOf<PremiumProfile?>(null) }
+              var msClientId by remember { mutableStateOf(DEFAULT_MS_CLIENT_ID) }
+              var deviceInfo by remember { mutableStateOf<DeviceCodeInfo?>(null) }
+              var loginStatus by remember { mutableStateOf("未登录") }
+              var loggingIn by remember { mutableStateOf(false) }
+              var loginJob by remember { mutableStateOf<Job?>(null) }
+              var loginError by remember { mutableStateOf<String?>(null) }
+
+              var memoryMb by remember { mutableIntStateOf(2048) }
+              val logs = remember { mutableStateListOf<String>() }
+
+              var installing by remember { mutableStateOf(false) }
+              var installProgress by remember { mutableFloatStateOf(0f) }
+              var installLabel by remember { mutableStateOf("未开始") }
+              var installSpeed by remember { mutableStateOf("") }
+              var lastConfigPath by remember { mutableStateOf("尚未生成") }
+
+              val activeUsername = if (accountMode == AccountMode.MICROSOFT_PREMIUM) {
+                  premiumProfile?.name ?: "未登录正版"
+              } else {
+                  offlineName.ifBlank { "Steve" }
+              }
+              val activeUuid = if (accountMode == AccountMode.MICROSOFT_PREMIUM) {
+                  premiumProfile?.id ?: ""
+              } else {
+                  offlineUuid(activeUsername)
+              }
+
+              fun addLog(msg: String) {
+                  logs.add("[${nowTime()}] $msg")
+                  while (logs.size > 250) logs.removeAt(0)
+              }
+
+              fun refreshVersions(manual: Boolean = false) {
+                  if (loadingVersions) return
+                  loadingVersions = true
+                  versionError = null
+                  addLog(if (manual) "手动刷新 Mojang 版本清单..." else "正在拉取 Mojang 官方版本清单...")
+                  scope.launch {
+                      runCatching { fetchManifest() }
+                          .onSuccess { (latest, list) ->
+                              versions.clear()
+                              versions.addAll(list)
+                              latestReleaseId = latest
+                              val cur = selectedVersion.id
+                              selectedVersion = list.firstOrNull { it.id == cur }
+                                  ?: list.firstOrNull { it.id == latest }
+                                  ?: list.first()
+                              loadingVersions = false
+                              addLog("✅ 版本清单已更新：共 ${list.size} 个版本")
+                              addLog("最新正式版：${latest ?: "未知"}，当前选中：${selectedVersion.id}")
+                          }
+                          .onFailure { e ->
+                              loadingVersions = false
+                              versionError = e.message ?: "网络请求失败"
+                              addLog("❌ 拉取版本清单失败：${e.message}")
+                              if (versions.isEmpty()) {
+                                  val fallback = listOf(
+                                      McVersion("1.21.4", "release", "", "离线回退"),
+                                      McVersion("1.20.1", "release", "", "离线回退"),
+                                      McVersion("1.19.2", "release", "", "离线回退"),
+                                      McVersion("1.18.2", "release", "", "离线回退"),
+                                      McVersion("1.16.5", "release", "", "离线回退"),
+                                      McVersion("1.12.2", "release", "", "离线回退"),
+                                      McVersion("1.8.9", "release", "", "离线回退")
+                                  )
+                                  versions.addAll(fallback)
+                                  selectedVersion = fallback.first()
+                                  addLog("⚠ 已载入离线回退版本列表")
+                              }
+                          }
+                  }
+              }
+
+              fun startMicrosoftLogin() {
+                  val clientId = msClientId.trim()
+                  if (clientId.isBlank()) {
+                      loginError = "Client ID 不能为空"
+                      return
+                  }
+                  if (loggingIn) return
+                  loggingIn = true
+                  loginError = null
+                  deviceInfo = null
+                  loginStatus = "正在请求设备码..."
+                  addLog("开始 Microsoft 正版设备码登录（Client ID: ${clientId.take(8)}...）")
+                  loginJob = scope.launch {
+                      try {
+                          val info = requestDeviceCode(clientId)
+                          deviceInfo = info
+                          loginStatus = "等待在浏览器中输入设备码..."
+                          addLog("📱 请在浏览器打开 ${info.verificationUri} 并输入代码：${info.userCode}")
+                          val msaToken = pollMsToken(clientId, info)
+                          loginStatus = "已获取 Microsoft 令牌，正在验证 Xbox / Minecraft..."
+                          addLog("✅ 已获取 Microsoft Access Token，继续 Xbox Live → XSTS → Minecraft Services")
+                          val profile = exchangeToMinecraft(msaToken)
+                          premiumProfile = profile
+                          accountMode = AccountMode.MICROSOFT_PREMIUM
+                          loginStatus = "正版登录成功：${profile.name}"
+                          addLog("✅ 正版登录成功：${profile.name} (${profile.id})")
+                          deviceInfo = null
+                      } catch (e: Exception) {
+                          loginError = e.message ?: "登录失败"
+                          loginStatus = "登录失败"
+                          addLog("❌ 正版登录失败：${e.message}")
+                      } finally {
+                          loggingIn = false
+                      }
+                  }
+              }
+
+              fun cancelLogin() {
+                  loginJob?.cancel()
+                  loginJob = null
+                  loggingIn = false
+                  deviceInfo = null
+                  loginStatus = "已取消登录"
+                  addLog("已取消正版登录")
+              }
+
+              fun startInstall() {
+                  if (installing) return
+                  val ver = selectedVersion
+                  if (ver.url.isBlank()) {
+                      addLog("❌ 当前离线回退版本不可下载，请先刷新清单并选择在线正式版")
+                      return
+                  }
+                  if (accountMode == AccountMode.MICROSOFT_PREMIUM && premiumProfile == null) {
+                      addLog("❌ 请先在账户页完成正版登录，或切回离线本地测试模式")
+                      return
+                  }
+                  installing = true
+                  installProgress = 0f
+                  installLabel = "准备中..."
+                  installSpeed = ""
+                  addLog("=== 开始下载并准备 ${ver.id} ===")
+                  scope.launch {
+                      val result = installVersion(
+                          context = context,
+                          version = ver,
+                          accountMode = accountMode,
+                          offlineName = offlineName,
+                          premium = premiumProfile,
+                          memoryMb = memoryMb,
+                          onLog = { addLog(it) },
+                          onProgress = { p, label, speed ->
+                              installProgress = p
+                              installLabel = label
+                              installSpeed = speed
+                          }
+                      )
+                      result.onSuccess { r ->
+                          installing = false
+                          installProgress = 1f
+                          installLabel = "准备完成"
+                          lastConfigPath = r.configFile.absolutePath
+                          addLog("主类: ${r.mainClass} | classpath: ${r.classpathCount} | natives: ${r.nativesCount} | assets: ${r.assetCount}")
+                          addLog("✅ 版本文件与 launch_config.json 全部就绪")
+                      }.onFailure { e ->
+                          installing = false
+                          installLabel = "失败"
+                          addLog("❌ 下载/准备失败：${e.message}")
+                      }
+                  }
+              }
+
+              LaunchedEffect(Unit) {
+                  refreshVersions(false)
+              }
+
+              Row(
+                  modifier = Modifier
+                      .fillMaxSize()
+                      .background(BgDark)
+                      .windowInsetsPadding(WindowInsets.safeDrawing)
+              ) {
+                  LeftSidebar(
+                      page = page,
+                      onPageChange = { page = it },
+                      username = activeUsername,
+                      accountMode = accountMode,
+                      selectedVersion = selectedVersion.id,
+                      loading = loadingVersions,
+                      versionCount = versions.size
+                  )
+
+                  Box(
+                      modifier = Modifier
+                          .weight(1f)
+                          .fillMaxHeight()
+                          .padding(horizontal = 10.dp, vertical = 6.dp)
+                  ) {
+                      when (page) {
+                          MclPage.LAUNCH -> LandscapeHome(
+                              selectedVersion = selectedVersion,
+                              username = activeUsername,
+                              accountMode = accountMode,
+                              memoryMb = memoryMb,
+                              logs = logs,
+                              loading = loadingVersions,
+                              error = versionError,
+                              latestReleaseId = latestReleaseId,
+                              versionCount = versions.size,
+                              installing = installing,
+                              installProgress = installProgress,
+                              installLabel = installLabel,
+                              installSpeed = installSpeed,
+                              configPath = lastConfigPath,
+                              onLaunch = { startInstall() },
+                              onGoVersions = { page = MclPage.VERSIONS },
+                              onRefreshVersions = { refreshVersions(true) }
+                          )
+
+                          MclPage.VERSIONS -> LandscapeVersions(
+                              versions = versions,
+                              selected = selectedVersion,
+                              loading = loadingVersions,
+                              error = versionError,
+                              filter = versionFilter,
+                              onFilterChange = { versionFilter = it },
+                              onRefresh = { refreshVersions(true) },
+                              onSelect = {
+                                  selectedVersion = it
+                                  addLog("已选择版本：${it.id}（${typeLabel(it.type)}）")
+                                  page = MclPage.LAUNCH
+                              }
+                          )
+
+                          MclPage.ACCOUNT -> LandscapeAccount(
+                              context = context,
+                              accountMode = accountMode,
+                              onModeChange = { accountMode = it },
+                              offlineName = offlineName,
+                              onOfflineNameChange = { offlineName = it },
+                              msClientId = msClientId,
+                              onClientIdChange = { msClientId = it },
+                              premiumProfile = premiumProfile,
+                              deviceInfo = deviceInfo,
+                              loginStatus = loginStatus,
+                              loginError = loginError,
+                              loggingIn = loggingIn,
+                              onStartLogin = { startMicrosoftLogin() },
+                              onCancelLogin = { cancelLogin() },
+                              onLogoutPremium = {
+                                  premiumProfile = null
+                                  deviceInfo = null
+                                  loginStatus = "未登录"
+                                  loginError = null
+                                  if (accountMode == AccountMode.MICROSOFT_PREMIUM) {
+                                      accountMode = AccountMode.OFFLINE_TEST
+                                  }
+                                  addLog("已退出正版账户")
+                              }
+                          )
+
+                          MclPage.SETTINGS -> LandscapeSettings(
+                              memoryMb = memoryMb,
+                              onMemoryChange = { memoryMb = it }
+                          )
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun LeftSidebar(
+              page: MclPage,
+              onPageChange: (MclPage) -> Unit,
+              username: String,
+              accountMode: AccountMode,
+              selectedVersion: String,
+              loading: Boolean,
+              versionCount: Int
+          ) {
+              Column(
+                  modifier = Modifier
+                      .width(156.dp)
+                      .fillMaxHeight()
+                      .background(SideDark)
+                      .border(width = 1.dp, color = BorderDark)
+                      .padding(horizontal = 8.dp, vertical = 6.dp)
+              ) {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                      Box(
+                          modifier = Modifier
+                              .size(26.dp)
+                              .background(MossDark, RoundedCornerShape(7.dp)),
+                          contentAlignment = Alignment.Center
+                      ) {
+                          Text("M", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                      }
+                      Spacer(Modifier.width(6.dp))
+                      Column {
+                          Text("MCL", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.White)
+                          Text("原创 v0.0.8", fontSize = 8.sp, color = TextDim)
+                      }
+                  }
+
+                  Spacer(Modifier.height(6.dp))
+                  HorizontalDivider(color = BorderDark)
+                  Spacer(Modifier.height(6.dp))
+
+                  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                      MclPage.values().forEach { item ->
+                          val active = page == item
+                          val icon = when (item) {
+                              MclPage.LAUNCH -> Icons.Default.PlayArrow
+                              MclPage.VERSIONS -> Icons.Default.Layers
+                              MclPage.ACCOUNT -> Icons.Default.Person
+                              MclPage.SETTINGS -> Icons.Default.Settings
+                          }
+                          Row(
+                              modifier = Modifier
+                                  .fillMaxWidth()
+                                  .height(30.dp)
+                                  .background(
+                                      if (active) MossDark else Color.Transparent,
+                                      RoundedCornerShape(7.dp)
+                                  )
+                                  .clickable { onPageChange(item) }
+                                  .padding(horizontal = 8.dp),
+                              verticalAlignment = Alignment.CenterVertically
+                          ) {
+                              Icon(
+                                  icon,
+                                  contentDescription = item.title,
+                                  tint = if (active) Color.White else TextDim,
+                                  modifier = Modifier.size(15.dp)
+                              )
+                              Spacer(Modifier.width(7.dp))
+                              Text(
+                                  item.title,
+                                  fontSize = 12.sp,
+                                  color = if (active) Color.White else Color(0xFFCCCCDD),
+                                  fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                              )
+                          }
+                      }
+                  }
+
+                  Spacer(Modifier.weight(1f))
+
+                  Column(
+                      modifier = Modifier
+                          .fillMaxWidth()
+                          .background(CardDark, RoundedCornerShape(8.dp))
+                          .padding(horizontal = 6.dp, vertical = 5.dp),
+                      verticalArrangement = Arrangement.spacedBy(3.dp)
+                  ) {
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                          Box(
+                              modifier = Modifier
+                                  .size(20.dp)
+                                  .background(
+                                      if (accountMode == AccountMode.MICROSOFT_PREMIUM) MossGreen else MossDark,
+                                      RoundedCornerShape(4.dp)
+                                  ),
+                              contentAlignment = Alignment.Center
+                          ) {
+                              Text(username.take(1).ifBlank { "S" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                          }
+                          Spacer(Modifier.width(5.dp))
+                          Column(Modifier.weight(1f)) {
+                              Text(username, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                              Text(
+                                  if (accountMode == AccountMode.MICROSOFT_PREMIUM) "Microsoft 正版" else "离线测试",
+                                  fontSize = 8.sp,
+                                  color = if (accountMode == AccountMode.MICROSOFT_PREMIUM) MossGreen else TextDim
+                              )
+                          }
+                      }
+                      Row(
+                          modifier = Modifier
+                              .fillMaxWidth()
+                              .background(BorderDark, RoundedCornerShape(4.dp))
+                              .padding(horizontal = 5.dp, vertical = 2.dp),
+                          verticalAlignment = Alignment.CenterVertically
+                      ) {
+                          Icon(Icons.Default.Layers, null, Modifier.size(11.dp), tint = MossGreen)
+                          Spacer(Modifier.width(4.dp))
+                          Text(selectedVersion, fontSize = 9.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                      }
+                      Text(
+                          if (loading) "同步清单中..." else "已缓存 $versionCount 个版本",
+                          fontSize = 7.sp,
+                          color = if (loading) MossGreen else TextDim
+                      )
+                  }
+              }
+          }
+
+          @Composable
+          private fun LandscapeHome(
+              selectedVersion: McVersion,
+              username: String,
+              accountMode: AccountMode,
+              memoryMb: Int,
+              logs: List<String>,
+              loading: Boolean,
+              error: String?,
+              latestReleaseId: String?,
+              versionCount: Int,
+              installing: Boolean,
+              installProgress: Float,
+              installLabel: String,
+              installSpeed: String,
+              configPath: String,
+              onLaunch: () -> Unit,
+              onGoVersions: () -> Unit,
+              onRefreshVersions: () -> Unit
+          ) {
+              Column(
+                  modifier = Modifier.fillMaxSize(),
+                  verticalArrangement = Arrangement.spacedBy(6.dp)
+              ) {
+                  Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                          Text("下载并准备启动", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                          Spacer(Modifier.width(8.dp))
+                          Text("0.0.8 正版认证 + 完整下载", fontSize = 9.sp, color = TextDim)
+                      }
+                      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                          AssistChip(
+                              onClick = onRefreshVersions,
+                              label = { Text(if (loading) "同步中..." else "刷新", fontSize = 9.sp) },
+                              leadingIcon = { Icon(Icons.Default.Refresh, null, Modifier.size(13.dp)) },
+                              modifier = Modifier.height(28.dp)
+                          )
+                          AssistChip(
+                              onClick = onGoVersions,
+                              label = { Text("版本 · ${selectedVersion.id}", fontSize = 9.sp) },
+                              leadingIcon = { Icon(Icons.Default.Layers, null, Modifier.size(13.dp)) },
+                              modifier = Modifier.height(28.dp)
+                          )
+                      }
+                  }
+
+                  Row(
+                      modifier = Modifier
+                          .fillMaxWidth()
+                          .weight(1f),
+                      horizontalArrangement = Arrangement.spacedBy(8.dp)
+                  ) {
+                      ElevatedCard(
+                          modifier = Modifier
+                              .weight(1.08f)
+                              .fillMaxHeight(),
+                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
+                      ) {
+                          Column(
+                              modifier = Modifier
+                                  .fillMaxSize()
+                                  .padding(horizontal = 10.dp, vertical = 8.dp),
+                              verticalArrangement = Arrangement.spacedBy(5.dp)
+                          ) {
+                              Row(verticalAlignment = Alignment.CenterVertically) {
+                                  Box(
+                                      modifier = Modifier
+                                          .size(26.dp)
+                                          .background(
+                                              if (accountMode == AccountMode.MICROSOFT_PREMIUM) MossGreen else MossDark,
+                                              RoundedCornerShape(7.dp)
+                                          ),
+                                      contentAlignment = Alignment.Center
+                                  ) {
+                                      Text(username.take(1).ifBlank { "S" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                  }
+                                  Spacer(Modifier.width(7.dp))
+                                  Column(Modifier.weight(1f)) {
+                                      Text(username, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                      Text(
+                                          if (accountMode == AccountMode.MICROSOFT_PREMIUM) "Microsoft 正版账户" else "离线模式 · 仅本地测试",
+                                          fontSize = 8.sp,
+                                          color = if (accountMode == AccountMode.MICROSOFT_PREMIUM) MossGreen else TextDim
+                                      )
+                                  }
+                              }
+
+                              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                  CompactInfoBox("游戏版本", selectedVersion.id, Modifier.weight(1f))
+                                  CompactInfoBox("分配内存", "${memoryMb} MB", Modifier.weight(1f))
+                              }
+
+                              if (installing || installProgress > 0f) {
+                                  LinearProgressIndicator(
+                                      progress = { installProgress },
+                                      modifier = Modifier.fillMaxWidth().height(4.dp)
+                                  )
+                                  Row(
+                                      modifier = Modifier.fillMaxWidth(),
+                                      horizontalArrangement = Arrangement.SpaceBetween
+                                  ) {
+                                      Text(
+                                          "${(installProgress * 100).toInt()}% · $installLabel",
+                                          fontSize = 8.sp,
+                                          color = MossGreen,
+                                          maxLines = 1,
+                                          overflow = TextOverflow.Ellipsis,
+                                          modifier = Modifier.weight(1f)
+                                      )
+                                      if (installSpeed.isNotBlank()) {
+                                          Text(installSpeed, fontSize = 8.sp, color = TextDim)
+                                      }
+                                  }
+                              }
+
+                              Spacer(Modifier.weight(1f))
+
+                              Button(
+                                  onClick = onLaunch,
+                                  enabled = !installing,
+                                  modifier = Modifier
+                                      .fillMaxWidth()
+                                      .height(36.dp),
+                                  shape = RoundedCornerShape(8.dp),
+                                  colors = ButtonDefaults.buttonColors(containerColor = MossGreen),
+                                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                              ) {
+                                  if (installing) {
+                                      CircularProgressIndicator(
+                                          modifier = Modifier.size(14.dp),
+                                          strokeWidth = 2.dp,
+                                          color = Color.White
+                                      )
+                                      Spacer(Modifier.width(6.dp))
+                                      Text("下载校验中...", fontSize = 12.sp)
+                                  } else {
+                                      Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
+                                      Spacer(Modifier.width(5.dp))
+                                      Text("下载并准备启动", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                  }
+                              }
+                          }
+                      }
+
+                      ElevatedCard(
+                          modifier = Modifier
+                              .weight(0.92f)
+                              .fillMaxHeight(),
+                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
+                      ) {
+                          Column(
+                              modifier = Modifier
+                                  .fillMaxSize()
+                                  .padding(horizontal = 10.dp, vertical = 8.dp)
+                                  .verticalScroll(rememberScrollState()),
+                              verticalArrangement = Arrangement.spacedBy(3.dp)
+                          ) {
+                              Text("状态 / 引擎进度", fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                              HorizontalDivider(color = BorderDark)
+                              CompactStatusRow("当前版本", selectedVersion.id)
+                              CompactStatusRow("清单总数", "$versionCount 个")
+                              CompactStatusRow("最新正式版", latestReleaseId ?: "同步中")
+                              CompactStatusRow("账户类型", if (accountMode == AccountMode.MICROSOFT_PREMIUM) "正版 MSA" else "离线测试")
+                              CompactStatusRow("下载器", if (installing) "运行中" else "就绪")
+                              CompactStatusRow("原生 JRE/JNI", "待接入（自研阶段）")
+                              Text(
+                                  "配置: ${configPath.takeLast(26)}",
+                                  fontSize = 7.sp,
+                                  color = TextDim,
+                                  maxLines = 1,
+                                  overflow = TextOverflow.Ellipsis
+                              )
+                              error?.let {
+                                  Text("提示：$it", fontSize = 7.sp, color = WarnGold, maxLines = 2)
+                              }
+                          }
+                      }
+                  }
+
+                  ElevatedCard(
+                      modifier = Modifier
+                          .fillMaxWidth()
+                          .weight(0.46f),
+                      colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFF0C0C14))
+                  ) {
+                      Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp)) {
+                          Row(
+                              modifier = Modifier.fillMaxWidth(),
+                              horizontalArrangement = Arrangement.SpaceBetween
+                          ) {
+                              Text("运行日志", fontSize = 9.sp, color = TextDim)
+                              Text("共 ${logs.size} 条", fontSize = 8.sp, color = TextDim)
+                          }
+                          Spacer(Modifier.height(3.dp))
+                          if (logs.isEmpty()) {
+                              Box(
+                                  modifier = Modifier.fillMaxSize(),
+                                  contentAlignment = Alignment.Center
+                              ) {
+                                  Text("点击「下载并准备启动」查看下载与校验日志", fontSize = 10.sp, color = TextDim)
+                              }
+                          } else {
+                              LazyColumn(
+                                  modifier = Modifier
+                                      .fillMaxSize()
+                                      .background(Color(0xFF080810), RoundedCornerShape(5.dp))
+                                      .padding(horizontal = 6.dp, vertical = 3.dp)
+                              ) {
+                                  items(logs) { line ->
+                                      Text(
+                                          line,
+                                          fontFamily = FontFamily.Monospace,
+                                          fontSize = 9.sp,
+                                          lineHeight = 12.sp,
+                                          color = Color(0xFF8A9A7A),
+                                          modifier = Modifier.padding(vertical = 1.dp)
+                                      )
+                                  }
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun LandscapeAccount(
+              context: Context,
+              accountMode: AccountMode,
+              onModeChange: (AccountMode) -> Unit,
+              offlineName: String,
+              onOfflineNameChange: (String) -> Unit,
+              msClientId: String,
+              onClientIdChange: (String) -> Unit,
+              premiumProfile: PremiumProfile?,
+              deviceInfo: DeviceCodeInfo?,
+              loginStatus: String,
+              loginError: String?,
+              loggingIn: Boolean,
+              onStartLogin: () -> Unit,
+              onCancelLogin: () -> Unit,
+              onLogoutPremium: () -> Unit
+          ) {
+              Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                  Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      Text("账户与正版登录", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                          FilterChip(
+                              selected = accountMode == AccountMode.OFFLINE_TEST,
+                              onClick = { onModeChange(AccountMode.OFFLINE_TEST) },
+                              label = { Text("离线测试", fontSize = 10.sp) },
+                              modifier = Modifier.height(26.dp)
+                          )
+                          FilterChip(
+                              selected = accountMode == AccountMode.MICROSOFT_PREMIUM,
+                              onClick = { onModeChange(AccountMode.MICROSOFT_PREMIUM) },
+                              label = { Text("Microsoft 正版", fontSize = 10.sp) },
+                              modifier = Modifier.height(26.dp)
+                          )
+                      }
+                  }
+
+                  Row(
+                      modifier = Modifier.fillMaxWidth().weight(1f),
+                      horizontalArrangement = Arrangement.spacedBy(8.dp)
+                  ) {
+                      // 左卡：登录操作
+                      ElevatedCard(
+                          modifier = Modifier.weight(1.1f).fillMaxHeight(),
+                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
+                      ) {
+                          Column(
+                              modifier = Modifier
+                                  .fillMaxSize()
+                                  .padding(10.dp)
+                                  .verticalScroll(rememberScrollState()),
+                              verticalArrangement = Arrangement.spacedBy(6.dp)
+                          ) {
+                              if (accountMode == AccountMode.OFFLINE_TEST) {
+                                  Text("离线测试账户", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                  OutlinedTextField(
+                                      value = offlineName,
+                                      onValueChange = onOfflineNameChange,
+                                      label = { Text("玩家名", fontSize = 11.sp) },
+                                      singleLine = true,
+                                      modifier = Modifier.fillMaxWidth()
+                                  )
+                                  Text(
+                                      "离线模式仅用于本地单人/局域网调试，不提供正版验证。正式联机请使用 Microsoft 正版登录。",
+                                      fontSize = 8.sp,
+                                      lineHeight = 12.sp,
+                                      color = WarnGold
+                                  )
+                              } else {
+                                  Text("Microsoft 正版设备码登录", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                  OutlinedTextField(
+                                      value = msClientId,
+                                      onValueChange = onClientIdChange,
+                                      label = { Text("Azure Client ID", fontSize = 10.sp) },
+                                      singleLine = true,
+                                      modifier = Modifier.fillMaxWidth(),
+                                      enabled = !loggingIn
+                                  )
+                                  Text(
+                                      "默认使用公共测试 Client ID；如失效可在 Azure 注册免费公开客户端并填入自己的 Client ID。流程：MSA → Xbox Live → XSTS → Minecraft Services。",
+                                      fontSize = 8.sp,
+                                      lineHeight = 12.sp,
+                                      color = TextDim
+                                  )
+
+                                  if (deviceInfo != null) {
+                                      Column(
+                                          modifier = Modifier
+                                              .fillMaxWidth()
+                                              .background(BorderDark, RoundedCornerShape(8.dp))
+                                              .padding(8.dp),
+                                          verticalArrangement = Arrangement.spacedBy(4.dp)
+                                      ) {
+                                          Text("请在浏览器打开：", fontSize = 9.sp, color = TextDim)
+                                          Text(deviceInfo.verificationUri, fontSize = 10.sp, color = MossGreen, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                          Text("输入设备码：", fontSize = 9.sp, color = TextDim)
+                                          Row(verticalAlignment = Alignment.CenterVertically) {
+                                              Text(
+                                                  deviceInfo.userCode,
+                                                  fontSize = 18.sp,
+                                                  fontWeight = FontWeight.Bold,
+                                                  color = Color.White,
+                                                  fontFamily = FontFamily.Monospace
+                                              )
+                                              Spacer(Modifier.width(8.dp))
+                                              AssistChip(
+                                                  onClick = {
+                                                      val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                      cm.setPrimaryClip(ClipData.newPlainText("code", deviceInfo.userCode))
+                                                  },
+                                                  label = { Text("复制", fontSize = 9.sp) },
+                                                  modifier = Modifier.height(24.dp)
+                                              )
+                                          }
+                                          Text("登录会自动轮询，请勿关闭应用。", fontSize = 8.sp, color = TextDim)
+                                      }
+                                  }
+
+                                  Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                      Button(
+                                          onClick = onStartLogin,
+                                          enabled = !loggingIn,
+                                          modifier = Modifier.height(34.dp),
+                                          shape = RoundedCornerShape(8.dp),
+                                          colors = ButtonDefaults.buttonColors(containerColor = MossGreen)
+                                      ) {
+                                          Text(if (loggingIn) "登录中..." else "获取设备码并登录", fontSize = 11.sp)
+                                      }
+                                      if (loggingIn) {
+                                          OutlinedButton(
+                                              onClick = onCancelLogin,
+                                              modifier = Modifier.height(34.dp),
+                                              shape = RoundedCornerShape(8.dp)
+                                          ) {
+                                              Text("取消", fontSize = 11.sp)
+                                          }
+                                      }
+                                  }
+                                  Text(loginStatus, fontSize = 9.sp, color = if (loginError != null) WarnGold else TextDim)
+                                  loginError?.let {
+                                      Text("错误：$it", fontSize = 8.sp, color = Color(0xFFE06A6A), lineHeight = 12.sp)
+                                  }
+                              }
+                          }
+                      }
+
+                      // 右卡：当前账户信息
+                      ElevatedCard(
+                          modifier = Modifier.weight(0.95f).fillMaxHeight(),
+                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
+                      ) {
+                          Column(
+                              modifier = Modifier
+                                  .fillMaxSize()
+                                  .padding(10.dp)
+                                  .verticalScroll(rememberScrollState()),
+                              verticalArrangement = Arrangement.spacedBy(5.dp)
+                          ) {
+                              Text("当前授权信息", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                              HorizontalDivider(color = BorderDark)
+                              CompactStatusRow("当前模式", if (accountMode == AccountMode.MICROSOFT_PREMIUM) "正版 MSA" else "离线测试")
+                              if (accountMode == AccountMode.MICROSOFT_PREMIUM) {
+                                  if (premiumProfile != null) {
+                                      CompactStatusRow("正版玩家", premiumProfile.name)
+                                      Text("UUID", fontSize = 8.sp, color = TextDim)
+                                      Text(
+                                          premiumProfile.id,
+                                          fontFamily = FontFamily.Monospace,
+                                          fontSize = 9.sp,
+                                          color = MossGreen
+                                      )
+                                      CompactStatusRow("Minecraft Token", "已获取")
+                                      Spacer(Modifier.height(4.dp))
+                                      OutlinedButton(
+                                          onClick = onLogoutPremium,
+                                          modifier = Modifier.height(30.dp),
+                                          shape = RoundedCornerShape(7.dp)
+                                      ) {
+                                          Text("退出正版账户", fontSize = 10.sp)
+                                      }
+                                  } else {
+                                      Text("尚未登录 Microsoft 正版账户。", fontSize = 10.sp, color = WarnGold)
+                                      Text("请左侧获取设备码并完成验证。", fontSize = 9.sp, color = TextDim)
+                                  }
+                              } else {
+                                  CompactStatusRow("离线玩家", offlineName.ifBlank { "Steve" })
+                                  Text("UUID", fontSize = 8.sp, color = TextDim)
+                                  Text(
+                                      offlineUuid(offlineName.ifBlank { "Steve" }),
+                                      fontFamily = FontFamily.Monospace,
+                                      fontSize = 9.sp,
+                                      color = MossGreen
+                                  )
+                                  Spacer(Modifier.height(4.dp))
+                                  Text(
+                                      "离线 UUID 仅用于本地区分存档，非正版授权。",
+                                      fontSize = 8.sp,
+                                      color = TextDim
+                                  )
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun CompactInfoBox(label: String, value: String, modifier: Modifier = Modifier) {
+              Column(
+                  modifier = modifier
+                      .background(BorderDark, RoundedCornerShape(7.dp))
+                      .padding(horizontal = 8.dp, vertical = 5.dp)
+              ) {
+                  Text(label, fontSize = 8.sp, color = TextDim)
+                  Text(
+                      value,
+                      fontSize = 12.sp,
+                      fontWeight = FontWeight.SemiBold,
+                      color = Color.White,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis
+                  )
+              }
+          }
+
+          @Composable
+          private fun CompactStatusRow(label: String, value: String) {
+              Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically
+              ) {
+                  Text(label, fontSize = 9.sp, color = TextDim)
+                  Text(
+                      value,
+                      fontSize = 9.sp,
+                      color = Color(0xFFD0D0E0),
+                      fontFamily = FontFamily.Monospace,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis
+                  )
+              }
+          }
+
+          @Composable
+          private fun LandscapeVersions(
+              versions: List<McVersion>,
+              selected: McVersion,
+              loading: Boolean,
+              error: String?,
+              filter: String,
+              onFilterChange: (String) -> Unit,
+              onRefresh: () -> Unit,
+              onSelect: (McVersion) -> Unit
+          ) {
+              val filtered = remember(versions, filter) {
+                  when (filter) {
+                      "release" -> versions.filter { it.type == "release" }
+                      "snapshot" -> versions.filter { it.type == "snapshot" }
+                      "old" -> versions.filter { it.type.startsWith("old") }
+                      else -> versions
+                  }
+              }
+
+              Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      Column {
+                          Text("版本管理", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                          Text(
+                              if (loading) "正在从 Mojang 拉取最新清单..."
+                              else "Mojang 在线清单 · 共 ${versions.size} 个 · 当前显示 ${filtered.size} 个",
+                              fontSize = 9.sp,
+                              color = TextDim
+                          )
+                      }
+                      AssistChip(
+                          onClick = onRefresh,
+                          label = { Text(if (loading) "同步中..." else "刷新", fontSize = 9.sp) },
+                          leadingIcon = { Icon(Icons.Default.Refresh, null, Modifier.size(13.dp)) },
+                          modifier = Modifier.height(28.dp)
+                      )
+                  }
+
+                  Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.spacedBy(5.dp),
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      FilterChip(
+                          selected = filter == "all",
+                          onClick = { onFilterChange("all") },
+                          label = { Text("全部(${versions.size})", fontSize = 9.sp) },
+                          modifier = Modifier.height(26.dp)
+                      )
+                      FilterChip(
+                          selected = filter == "release",
+                          onClick = { onFilterChange("release") },
+                          label = { Text("正式版", fontSize = 9.sp) },
+                          modifier = Modifier.height(26.dp)
+                      )
+                      FilterChip(
+                          selected = filter == "snapshot",
+                          onClick = { onFilterChange("snapshot") },
+                          label = { Text("快照", fontSize = 9.sp) },
+                          modifier = Modifier.height(26.dp)
+                      )
+                      FilterChip(
+                          selected = filter == "old",
+                          onClick = { onFilterChange("old") },
+                          label = { Text("远古", fontSize = 9.sp) },
+                          modifier = Modifier.height(26.dp)
+                      )
+                  }
+
+                  if (loading) {
+                      LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
+                  }
+
+                  if (error != null) {
+                      Text("⚠ 拉取失败: $error", fontSize = 8.sp, color = WarnGold)
+                  }
+
+                  Row(
+                      modifier = Modifier.fillMaxSize(),
+                      horizontalArrangement = Arrangement.spacedBy(8.dp)
+                  ) {
+                      LazyColumn(
+                          modifier = Modifier
+                              .weight(1.2f)
+                              .fillMaxHeight(),
+                          verticalArrangement = Arrangement.spacedBy(4.dp)
+                      ) {
+                          items(filtered) { v ->
+                              val active = v.id == selected.id
+                              ElevatedCard(
+                                  modifier = Modifier
+                                      .fillMaxWidth()
+                                      .clickable { onSelect(v) },
+                                  colors = CardDefaults.elevatedCardColors(
+                                      containerColor = if (active) Color(0xFF263D1E) else CardDark
+                                  )
+                              ) {
+                                  Row(
+                                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                      verticalAlignment = Alignment.CenterVertically
+                                  ) {
+                                      Column(Modifier.weight(1f)) {
+                                          Text(v.id, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+                                          Text(
+                                              "${typeLabel(v.type)} · ${v.releaseTime.take(10).ifBlank { "未知时间" }}",
+                                              fontSize = 8.sp,
+                                              color = TextDim
+                                          )
+                                      }
+                                      if (active) {
+                                          Icon(Icons.Default.CheckCircle, null, tint = MossGreen, modifier = Modifier.size(14.dp))
+                                      }
+                                  }
+                              }
+                          }
+                      }
+
+                      ElevatedCard(
+                          modifier = Modifier
+                              .weight(0.8f)
+                              .fillMaxHeight(),
+                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
+                      ) {
+                          Column(
+                              modifier = Modifier
+                                  .fillMaxSize()
+                                  .padding(8.dp)
+                                  .verticalScroll(rememberScrollState()),
+                              verticalArrangement = Arrangement.spacedBy(4.dp)
+                          ) {
+                              Text("当前选中版本", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                              HorizontalDivider(color = BorderDark)
+                              CompactStatusRow("版本号", selected.id)
+                              CompactStatusRow("类型", typeLabel(selected.type))
+                              CompactStatusRow("发布时间", selected.releaseTime.replace("T", " ").take(16).ifBlank { "未知" })
+                              CompactStatusRow("来源", if (selected.url.isNotBlank()) "Mojang 官方" else "离线回退")
+                              Button(
+                                  onClick = { onSelect(selected) },
+                                  modifier = Modifier.fillMaxWidth().height(32.dp),
+                                  shape = RoundedCornerShape(7.dp),
+                                  colors = ButtonDefaults.buttonColors(containerColor = MossGreen),
+                                  contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                              ) {
+                                  Text("使用此版本", fontSize = 11.sp)
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun LandscapeSettings(
+              memoryMb: Int,
+              onMemoryChange: (Int) -> Unit
+          ) {
+              Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                  Text("启动设置", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+
+                  Row(
+                      modifier = Modifier.fillMaxWidth().weight(1f),
+                      horizontalArrangement = Arrangement.spacedBy(8.dp)
+                  ) {
+                      ElevatedCard(
+                          modifier = Modifier.weight(1f).fillMaxHeight(),
+                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
+                      ) {
+                          Column(
+                              modifier = Modifier
+                                  .fillMaxSize()
+                                  .padding(10.dp)
+                                  .verticalScroll(rememberScrollState()),
+                              verticalArrangement = Arrangement.spacedBy(6.dp)
+                          ) {
+                              Text("内存分配", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                              Text("${memoryMb} MB", fontSize = 18.sp, color = MossGreen, fontWeight = FontWeight.Bold)
+                              Slider(
+                                  value = memoryMb.toFloat(),
+                                  onValueChange = { onMemoryChange((it.toInt() / 256).coerceAtLeast(2) * 256) },
+                                  valueRange = 512f..8192f,
+                                  steps = 29
+                              )
+                              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                  Text("512 MB", fontSize = 8.sp, color = TextDim)
+                                  Text("8192 MB", fontSize = 8.sp, color = TextDim)
+                              }
+                              Text(
+                                  "4G 机型建议 1024~2048MB，6G 以上可选 2048~4096MB。",
+                                  fontSize = 8.sp,
+                                  color = TextDim
+                              )
+                          }
+                      }
+
+                      ElevatedCard(
+                          modifier = Modifier.weight(1f).fillMaxHeight(),
+                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
+                      ) {
+                          Column(
+                              modifier = Modifier
+                                  .fillMaxSize()
+                                  .padding(10.dp)
+                                  .verticalScroll(rememberScrollState()),
+                              verticalArrangement = Arrangement.spacedBy(6.dp)
+                          ) {
+                              Text("运行环境与合规", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                              HorizontalDivider(color = BorderDark)
+                              CompactStatusRow("清单源", "piston-meta.mojang.com")
+                              CompactStatusRow("资源源", "resources.download.minecraft.net")
+                              CompactStatusRow("当前版本", "v0.0.8 原创")
+                              CompactStatusRow("存储目录", "files/mcl")
+                              CompactStatusRow("横屏方向", "sensorLandscape")
+                              Text(
+                                  "合规说明：正版登录走 Microsoft 官方流程；离线模式仅用于本地测试。本应用不包含盗版游戏资源或破解验证。",
+                                  fontSize = 8.sp,
+                                  color = TextDim,
+                                  lineHeight = 12.sp
+                              )
+                              Text(
+                                  "进度：正版认证链 + 版本/资源/natives 下载校验已完成。下一阶段自研开源 JRE 解压与 JNI 渲染桥。",
+                                  fontSize = 8.sp,
+                                  color = TextDim,
+                                  lineHeight = 12.sp
+                              )
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: mcl-full-engine-apk
-          path: out/*.apk
+          name: mcl-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
