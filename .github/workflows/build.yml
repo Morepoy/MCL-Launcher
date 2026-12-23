@@ -188,7 +188,6 @@ jobs:
           import kotlinx.coroutines.awaitAll
           import kotlinx.coroutines.coroutineScope
           import kotlinx.coroutines.delay
-          import kotlinx.coroutines.isActive
           import kotlinx.coroutines.launch
           import kotlinx.coroutines.sync.Semaphore
           import kotlinx.coroutines.sync.withPermit
@@ -199,6 +198,7 @@ jobs:
           import java.io.FileOutputStream
           import java.net.HttpURLConnection
           import java.net.URL
+          import java.net.URLEncoder
           import java.security.MessageDigest
           import java.text.SimpleDateFormat
           import java.util.Date
@@ -359,8 +359,8 @@ jobs:
 
           private suspend fun httpPostForm(url: String, params: Map<String, String>): String =
               withContext(Dispatchers.IO) {
-                  val body = params.entries.joinToString("&") {
-                      "${URLEncoder(it.key)}&${URLEncoder(it.value)}".replace("&", "=")
+                  val body = params.entries.joinToString("&") { (k, v) ->
+                      "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
                   }
                   val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                       connectTimeout = 15000
@@ -429,7 +429,6 @@ jobs:
               latest to list
           }
 
-          // ---------- 正版 Microsoft 登录 ----------
           private suspend fun requestDeviceCode(clientId: String): DeviceCodeInfo = withContext(Dispatchers.IO) {
               val resp = httpPostForm(
                   MS_DEVICE_CODE_URL,
@@ -463,7 +462,7 @@ jobs:
                   } catch (e: Exception) {
                       val msg = e.message ?: ""
                       if (msg.contains("authorization_pending")) {
-                          // continue
+                          // continue polling
                       } else if (msg.contains("slow_down")) {
                           delay((info.interval + 2) * 1000L)
                           continue
@@ -477,7 +476,6 @@ jobs:
           }
 
           private suspend fun exchangeToMinecraft(msAccessToken: String): PremiumProfile = withContext(Dispatchers.IO) {
-              // 1. Xbox Live
               val xblJson = JSONObject().apply {
                   put("Properties", JSONObject().apply {
                       put("AuthMethod", "RPS")
@@ -489,9 +487,7 @@ jobs:
               }
               val xblResp = JSONObject(httpPostJson("https://user.auth.xboxlive.com/user/authenticate", xblJson))
               val xblToken = xblResp.getString("Token")
-              val uhs = xblResp.getJSONObject("DisplayClaims").getJSONArray("xui").getJSONObject(0).getString("uhs")
 
-              // 2. XSTS
               val xstsJson = JSONObject().apply {
                   put("Properties", JSONObject().apply {
                       put("SandboxId", "RETAIL")
@@ -504,14 +500,12 @@ jobs:
               val xstsToken = xstsResp.getString("Token")
               val xstsUhs = xstsResp.getJSONObject("DisplayClaims").getJSONArray("xui").getJSONObject(0).getString("uhs")
 
-              // 3. Minecraft Services
               val mcLoginJson = JSONObject().put("identityToken", "XBL3.0 x=$xstsUhs;$xstsToken")
               val mcLoginResp = JSONObject(
                   httpPostJson("https://api.minecraftservices.com/authentication/login_with_xbox", mcLoginJson)
               )
               val mcAccessToken = mcLoginResp.getString("access_token")
 
-              // 4. Profile
               val profileText = httpGetText(
                   "https://api.minecraftservices.com/minecraft/profile",
                   mapOf("Authorization" to "Bearer $mcAccessToken")
@@ -524,7 +518,6 @@ jobs:
               )
           }
 
-          // ---------- 文件下载 ----------
           private suspend fun downloadTask(
               task: DownloadTask,
               onChunk: (Long) -> Unit = {}
@@ -624,7 +617,6 @@ jobs:
                   val classpath = ArrayList<File>()
                   val nativeJars = ArrayList<File>()
 
-                  // client jar
                   val clientJar = File(versionsDir, "${version.id}/${version.id}.jar")
                   vjson.optJSONObject("downloads")?.optJSONObject("client")?.let { c ->
                       tasks.add(
@@ -639,7 +631,6 @@ jobs:
                       classpath.add(clientJar)
                   }
 
-                  // libraries
                   val libs = vjson.optJSONArray("libraries") ?: JSONArray()
                   for (i in 0 until libs.length()) {
                       val lib = libs.getJSONObject(i)
@@ -684,7 +675,6 @@ jobs:
                       }
                   }
 
-                  // asset index
                   val assetIndexId = vjson.optJSONObject("assetIndex")?.optString("id") ?: "legacy"
                   vjson.optJSONObject("assetIndex")?.let { ai ->
                       val dest = File(assetsDir, "indexes/${ai.optString("id")}.json")
@@ -699,7 +689,6 @@ jobs:
                       )
                   }
 
-                  // 下载基础文件
                   val downloadedBase = AtomicLong(0)
                   val totalBase = tasks.sumOf { it.size ?: 0L }.coerceAtLeast(1L)
                   val startTime = System.currentTimeMillis()
@@ -727,7 +716,6 @@ jobs:
                       }.awaitAll()
                   }
 
-                  // 下载 assets objects
                   val indexFile = File(assetsDir, "indexes/$assetIndexId.json")
                   var assetCount = 0
                   if (indexFile.exists()) {
@@ -774,7 +762,6 @@ jobs:
                       }
                   }
 
-                  // 解压 natives
                   onProgress(0.9f, "解压 natives...", "")
                   nativesDir.listFiles()?.forEach { it.delete() }
                   nativesDir.mkdirs()
@@ -799,7 +786,6 @@ jobs:
                   }
                   onLog("✅ natives 解压完成: $nativeSoCount 个 .so")
 
-                  // 构造启动配置
                   val uuid = if (accountMode == AccountMode.MICROSOFT_PREMIUM && premium != null) {
                       premium.id
                   } else {
@@ -859,7 +845,7 @@ jobs:
                   onLog("✅ 启动配置已生成: ${configFile.absolutePath}")
                   onLog("账户模式: ${if (accountMode == AccountMode.MICROSOFT_PREMIUM) "Microsoft 正版" else "离线本地测试"}")
                   onLog("玩家名: $playerName | UUID: $uuid")
-                  onLog("⚠ 注意：0.0.8 已完成正版认证链与文件准备；游戏画面仍需后续自研 JRE/JNI 层")
+                  onLog("⚠ 0.0.8 已完成正版认证链与文件准备；游戏画面仍需后续自研 JRE/JNI 层")
 
                   InstallResult(
                       versionId = version.id,
@@ -908,11 +894,6 @@ jobs:
                   premiumProfile?.name ?: "未登录正版"
               } else {
                   offlineName.ifBlank { "Steve" }
-              }
-              val activeUuid = if (accountMode == AccountMode.MICROSOFT_PREMIUM) {
-                  premiumProfile?.id ?: ""
-              } else {
-                  offlineUuid(activeUsername)
               }
 
               fun addLog(msg: String) {
@@ -972,7 +953,7 @@ jobs:
                   loginError = null
                   deviceInfo = null
                   loginStatus = "正在请求设备码..."
-                  addLog("开始 Microsoft 正版设备码登录（Client ID: ${clientId.take(8)}...）")
+                  addLog("开始 Microsoft 正版设备码登录")
                   loginJob = scope.launch {
                       try {
                           val info = requestDeviceCode(clientId)
@@ -1418,7 +1399,7 @@ jobs:
                                       Spacer(Modifier.width(6.dp))
                                       Text("下载校验中...", fontSize = 12.sp)
                                   } else {
-                                      Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
+                                      Icon(Icons.Default.FileDownload, null, modifier = Modifier.size(16.dp))
                                       Spacer(Modifier.width(5.dp))
                                       Text("下载并准备启动", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                   }
@@ -1552,7 +1533,6 @@ jobs:
                       modifier = Modifier.fillMaxWidth().weight(1f),
                       horizontalArrangement = Arrangement.spacedBy(8.dp)
                   ) {
-                      // 左卡：登录操作
                       ElevatedCard(
                           modifier = Modifier.weight(1.1f).fillMaxHeight(),
                           colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
@@ -1657,7 +1637,6 @@ jobs:
                           }
                       }
 
-                      // 右卡：当前账户信息
                       ElevatedCard(
                           modifier = Modifier.weight(0.95f).fillMaxHeight(),
                           colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
