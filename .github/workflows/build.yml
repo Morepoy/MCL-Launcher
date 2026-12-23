@@ -38,6 +38,12 @@ jobs:
           "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" \
             "platform-tools" "cmake;3.22.1" "ndk;26.1.10909125"
 
+      - name: Pin ANDROID_NDK_HOME
+        run: |
+          NDK_VERSION="26.1.10909125"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> $GITHUB_ENV
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> $GITHUB_ENV
+
       - name: Generate MCL Project Files
         run: |
           cat << 'EOF' > settings.gradle.kts
@@ -146,6 +152,11 @@ jobs:
           cmake_minimum_required(VERSION 3.22.1)
           project("mcljni")
 
+          # 强制使用 C++17 标准，避免被 NDK 默认的 C++11/14 覆盖
+          set(CMAKE_CXX_STANDARD 17)
+          set(CMAKE_CXX_STANDARD_REQUIRED ON)
+          set(CMAKE_CXX_EXTENSIONS OFF)
+
           add_library(mcljni SHARED mcl_jni.cpp)
 
           find_library(log-lib log)
@@ -228,7 +239,6 @@ jobs:
               LOGI("libjvm loaded: %s", usedPath.c_str());
 
               auto createJvm = (CreateJavaVM_t) dlsym(handle, "JNI_CreateJavaVM");
-              auto getDefault = (jint (*)(void*)) dlsym(handle, "JNI_GetDefaultJavaVMInitArgs");
               if (!createJvm) {
                   return env->NewStringUTF("找不到 JNI_CreateJavaVM 符号");
               }
@@ -983,7 +993,6 @@ jobs:
                       .background(BgDark)
                       .windowInsetsPadding(WindowInsets.safeDrawing)
               ) {
-                  // 左侧栏
                   Column(
                       modifier = Modifier
                           .width(150.dp)
@@ -1037,7 +1046,6 @@ jobs:
                       Text("非官方原创修改版", fontSize = 7.sp, color = TextDim)
                   }
 
-                  // 右侧内容
                   Column(
                       modifier = Modifier
                           .weight(1f)
