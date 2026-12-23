@@ -110,11 +110,11 @@ jobs:
               defaultConfig {
                   applicationId = "com.mcl.launcher"
                   minSdk = 26
-                  targetSdk = 28
+                  targetSdk = 34
                   versionCode = 10
                   versionName = "0.1.0"
                   ndk {
-                      abiFilters.addAll(listOf("arm64-v8a"))
+                      abiFilters.add("arm64-v8a")
                   }
                   externalNativeBuild {
                       cmake {
@@ -159,7 +159,6 @@ jobs:
               implementation("androidx.activity:activity-compose:1.9.0")
               implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.2")
               implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-              implementation("org.apache.commons:commons-compress:1.24.0")
               implementation("org.tukaani:xz:1.9")
           }
           EOF
@@ -347,13 +346,11 @@ jobs:
 
           cat << 'EOF' > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-              android:extractNativeLibs="true">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
               <application
                   android:allowBackup="true"
-                  android:extractNativeLibs="true"
                   android:label="MCL"
                   android:supportsRtl="true"
                   android:theme="@android:style/Theme.Material.NoActionBar">
@@ -436,7 +433,6 @@ jobs:
           import kotlinx.coroutines.sync.Semaphore
           import kotlinx.coroutines.sync.withPermit
           import kotlinx.coroutines.withContext
-          import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
           import org.json.JSONArray
           import org.json.JSONObject
           import org.tukaani.xz.XZInputStream
@@ -450,7 +446,6 @@ jobs:
           import java.text.SimpleDateFormat
           import java.util.Date
           import java.util.Locale
-          import java.util.concurrent.atomic.AtomicInteger
           import java.util.concurrent.atomic.AtomicLong
           import java.util.zip.ZipFile
 
@@ -709,7 +704,7 @@ jobs:
                   } catch (e: Exception) {
                       val msg = e.message ?: ""
                       if (msg.contains("authorization_pending")) {
-                          // polling
+                          // keep polling
                       } else if (msg.contains("slow_down")) {
                           delay((info.interval + 2) * 1000L)
                           continue
@@ -820,36 +815,75 @@ jobs:
               }
           }
 
+          // 纯 Kotlin Tar 解压，直接读取 XZInputStream，不依赖 commons-compress
           private suspend fun extractTarXz(archive: File, targetDir: File, onLog: (String) -> Unit) {
               withContext(Dispatchers.IO) {
                   targetDir.mkdirs()
                   BufferedInputStream(archive.inputStream()).use { bis ->
                       XZInputStream(bis).use { xz ->
-                          TarArchiveInputStream(xz).use { tar ->
-                              var entry = tar.nextTarEntry
-                              var count = 0
-                              while (entry != null) {
-                                  val outFile = File(targetDir, entry.name)
-                                  if (!outFile.canonicalPath.startsWith(targetDir.canonicalPath)) {
-                                      entry = tar.nextTarEntry
-                                      continue
-                                  }
-                                  if (entry.isDirectory) {
-                                      outFile.mkdirs()
-                                  } else {
-                                      outFile.parentFile?.mkdirs()
-                                      outFile.outputStream().use { out ->
-                                          tar.copyTo(out)
-                                      }
-                                      if (entry.name.endsWith("/bin/java") || entry.name == "bin/java") {
-                                          outFile.setExecutable(true, false)
-                                      }
-                                      count++
-                                  }
-                                  entry = tar.nextTarEntry
+                          val header = ByteArray(512)
+                          var count = 0
+                          while (true) {
+                              var read = 0
+                              while (read < 512) {
+                                  val n = xz.read(header, read, 512 - read)
+                                  if (n <= 0) break
+                                  read += n
                               }
-                              onLog("JRE 解压文件数: $count")
+                              if (read < 512) break
+                              if (header.all { it.toInt() == 0 }) break
+
+                              val name = String(header, 0, 100).substringBefore('\u0000')
+                              val sizeStr = String(header, 124, 12).trim { it <= ' ' || it == '\u0000' }
+                              val size = try {
+                                  sizeStr.toLong(8)
+                              } catch (e: Exception) {
+                                  0L
+                              }
+                              val type = header[156].toInt().toChar()
+                              val outFile = File(targetDir, name)
+
+                              if (!outFile.canonicalPath.startsWith(targetDir.canonicalPath)) {
+                                  // skip unsafe path
+                              } else if (type == '5') {
+                                  outFile.mkdirs()
+                              } else if (type == '0' || type == '\u0000' || type == '7') {
+                                  outFile.parentFile?.mkdirs()
+                                  var remaining = size
+                                  outFile.outputStream().use { out ->
+                                      val buf = ByteArray(8192)
+                                      while (remaining > 0) {
+                                          val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                                          val n = xz.read(buf, 0, toRead)
+                                          if (n <= 0) break
+                                          out.write(buf, 0, n)
+                                          remaining -= n
+                                      }
+                                  }
+                                  if (name.endsWith("/bin/java") || name == "bin/java") {
+                                      outFile.setExecutable(true, false)
+                                  }
+                                  count++
+                              } else {
+                                  var remaining = size
+                                  val buf = ByteArray(8192)
+                                  while (remaining > 0) {
+                                      val n = xz.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                                      if (n <= 0) break
+                                      remaining -= n
+                                  }
+                              }
+
+                              val pad = ((512 - (size % 512)) % 512).toInt()
+                              var skipped = 0
+                              val skipBuf = ByteArray(512)
+                              while (skipped < pad) {
+                                  val n = xz.read(skipBuf, 0, minOf(skipBuf.size, pad - skipped))
+                                  if (n <= 0) break
+                                  skipped += n
+                              }
                           }
+                          onLog("JRE 解压文件数: $count")
                       }
                   }
               }
@@ -1027,16 +1061,14 @@ jobs:
                   }
 
                   val indexFile = File(assetsDir, "indexes/$assetIndexId.json")
-                  var assetCount = 0
                   if (indexFile.exists()) {
                       val objects = JSONObject(indexFile.readText()).optJSONObject("objects")
                       if (objects != null) {
                           val keys = objects.keys().asSequence().toList()
-                          assetCount = keys.size
                           val downloadedAssets = AtomicLong(0)
                           val totalAssets = keys.sumOf { objects.getJSONObject(it).optLong("size", 0L) }.coerceAtLeast(1L)
                           val assetStart = System.currentTimeMillis()
-                          onLog("开始下载资源对象: $assetCount 个")
+                          onLog("开始下载资源对象: ${keys.size} 个")
                           coroutineScope {
                               keys.map { key ->
                                   async {
@@ -1387,11 +1419,11 @@ jobs:
                   if (installing) return
                   val jreDir = File(context.filesDir, "mcl/java-runtime")
                   if (!jreDir.exists()) {
-                      addLog("缺少 JRE，请先在设置页填写 JRE tar.xz 地址并点「下载并准备」")
+                      addLog("缺少 JRE，请先在设置页填写 JRE tar.xz 地址并点「准备 JRE+版本」")
                       return
                   }
                   onUi { installing = true; installLabel = "JVM 自检中..." }
-                  addLog("开始 JVM 自检（复制内置 probe jar + 加载 libjvm.so）")
+                  addLog("开始 JVM 自检")
                   Thread {
                       try {
                           val root = File(context.filesDir, "mcl")
@@ -1411,7 +1443,6 @@ jobs:
                           )
                           onUi { lastResult = result }
                           addLog("JVM 自检返回: $result")
-                          addLog("若返回「JVM 已执行 main() 并正常返回」，说明 Android JVM 真实启动成功")
                       } catch (e: Throwable) {
                           onUi { lastResult = "自检异常: ${e.message}" }
                           addLog("JVM 自检异常: ${e.message}")
@@ -1431,7 +1462,7 @@ jobs:
                       return
                   }
                   if (!cfgFile.exists()) {
-                      addLog("缺少 launch_config.json，请先点「下载并准备」")
+                      addLog("缺少 launch_config.json，请先点「准备 JRE+版本」")
                       return
                   }
                   onUi { installing = true; installLabel = "正式启动 JVM..." }
@@ -1457,7 +1488,6 @@ jobs:
                           )
                           onUi { lastResult = result }
                           addLog("正式启动返回: $result")
-                          addLog("若抛出 Java 异常，说明已真实进入 MC 主类初始化；图形画面需 0.2.0 自研 EGL/GLES 渲染桥")
                       } catch (e: Throwable) {
                           onUi { lastResult = "启动异常: ${e.message}" }
                           addLog("正式启动异常: ${e.message}")
@@ -1948,461 +1978,4 @@ jobs:
                       Text("账户与正版登录", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
                       Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                           FilterChip(
-                              selected = accountMode == AccountMode.OFFLINE_TEST,
-                              onClick = { onModeChange(AccountMode.OFFLINE_TEST) },
-                              label = { Text("离线测试", fontSize = 10.sp) },
-                              modifier = Modifier.height(26.dp)
-                          )
-                          FilterChip(
-                              selected = accountMode == AccountMode.MICROSOFT_PREMIUM,
-                              onClick = { onModeChange(AccountMode.MICROSOFT_PREMIUM) },
-                              label = { Text("Microsoft 正版", fontSize = 10.sp) },
-                              modifier = Modifier.height(26.dp)
-                          )
-                      }
-                  }
-
-                  Row(
-                      modifier = Modifier.fillMaxWidth().weight(1f),
-                      horizontalArrangement = Arrangement.spacedBy(8.dp)
-                  ) {
-                      ElevatedCard(
-                          modifier = Modifier.weight(1.1f).fillMaxHeight(),
-                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
-                      ) {
-                          Column(
-                              modifier = Modifier
-                                  .fillMaxSize()
-                                  .padding(10.dp)
-                                  .verticalScroll(rememberScrollState()),
-                              verticalArrangement = Arrangement.spacedBy(6.dp)
-                          ) {
-                              if (accountMode == AccountMode.OFFLINE_TEST) {
-                                  Text("离线测试账户", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                  OutlinedTextField(
-                                      value = offlineName,
-                                      onValueChange = onOfflineNameChange,
-                                      label = { Text("玩家名", fontSize = 11.sp) },
-                                      singleLine = true,
-                                      modifier = Modifier.fillMaxWidth()
-                                  )
-                                  Text(
-                                      "离线模式仅用于本地单人/局域网调试，不提供正版验证。正式联机请使用 Microsoft 正版登录。",
-                                      fontSize = 8.sp,
-                                      lineHeight = 12.sp,
-                                      color = WarnGold
-                                  )
-                              } else {
-                                  Text("Microsoft 正版设备码登录", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                  OutlinedTextField(
-                                      value = msClientId,
-                                      onValueChange = onClientIdChange,
-                                      label = { Text("Azure Client ID", fontSize = 10.sp) },
-                                      singleLine = true,
-                                      modifier = Modifier.fillMaxWidth(),
-                                      enabled = !loggingIn
-                                  )
-                                  Text(
-                                      "流程：Microsoft 账户 -> Xbox Live -> XSTS -> Minecraft Services。默认使用公共 Client ID；如失效可在 Azure 注册自己的 Client ID。",
-                                      fontSize = 8.sp,
-                                      lineHeight = 12.sp,
-                                      color = TextDim
-                                  )
-                                  if (deviceInfo != null) {
-                                      Column(
-                                          modifier = Modifier
-                                              .fillMaxWidth()
-                                              .background(BorderDark, RoundedCornerShape(8.dp))
-                                              .padding(8.dp),
-                                          verticalArrangement = Arrangement.spacedBy(4.dp)
-                                      ) {
-                                          Text("请在浏览器打开：", fontSize = 9.sp, color = TextDim)
-                                          Text(deviceInfo.verificationUri, fontSize = 10.sp, color = MossGreen, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                          Text("输入设备码：", fontSize = 9.sp, color = TextDim)
-                                          Row(verticalAlignment = Alignment.CenterVertically) {
-                                              Text(
-                                                  deviceInfo.userCode,
-                                                  fontSize = 18.sp,
-                                                  fontWeight = FontWeight.Bold,
-                                                  color = Color.White,
-                                                  fontFamily = FontFamily.Monospace
-                                              )
-                                              Spacer(Modifier.width(8.dp))
-                                              AssistChip(
-                                                  onClick = {
-                                                      val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                      cm.setPrimaryClip(ClipData.newPlainText("code", deviceInfo.userCode))
-                                                  },
-                                                  label = { Text("复制", fontSize = 9.sp) },
-                                                  modifier = Modifier.height(24.dp)
-                                              )
-                                          }
-                                          Text("登录会自动轮询，请勿关闭应用。", fontSize = 8.sp, color = TextDim)
-                                      }
-                                  }
-                                  Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                      Button(
-                                          onClick = onStartLogin,
-                                          enabled = !loggingIn,
-                                          modifier = Modifier.height(34.dp),
-                                          shape = RoundedCornerShape(8.dp),
-                                          colors = ButtonDefaults.buttonColors(containerColor = MossGreen)
-                                      ) {
-                                          Text(if (loggingIn) "登录中..." else "获取设备码并登录", fontSize = 11.sp)
-                                      }
-                                      if (loggingIn) {
-                                          OutlinedButton(
-                                              onClick = onCancelLogin,
-                                              modifier = Modifier.height(34.dp),
-                                              shape = RoundedCornerShape(8.dp)
-                                          ) {
-                                              Text("取消", fontSize = 11.sp)
-                                          }
-                                      }
-                                  }
-                                  Text(loginStatus, fontSize = 9.sp, color = if (loginError != null) WarnGold else TextDim)
-                                  loginError?.let {
-                                      Text("错误：$it", fontSize = 8.sp, color = Color(0xFFE06A6A), lineHeight = 12.sp)
-                                  }
-                              }
-                          }
-                      }
-
-                      ElevatedCard(
-                          modifier = Modifier.weight(0.95f).fillMaxHeight(),
-                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
-                      ) {
-                          Column(
-                              modifier = Modifier
-                                  .fillMaxSize()
-                                  .padding(10.dp)
-                                  .verticalScroll(rememberScrollState()),
-                              verticalArrangement = Arrangement.spacedBy(5.dp)
-                          ) {
-                              Text("当前授权信息", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                              HorizontalDivider(color = BorderDark)
-                              CompactStatusRow("当前模式", if (accountMode == AccountMode.MICROSOFT_PREMIUM) "正版 MSA" else "离线测试")
-                              if (accountMode == AccountMode.MICROSOFT_PREMIUM) {
-                                  if (premiumProfile != null) {
-                                      CompactStatusRow("正版玩家", premiumProfile.name)
-                                      Text("UUID", fontSize = 8.sp, color = TextDim)
-                                      Text(
-                                          premiumProfile.id,
-                                          fontFamily = FontFamily.Monospace,
-                                          fontSize = 9.sp,
-                                          color = MossGreen
-                                      )
-                                      CompactStatusRow("Minecraft Token", "已获取")
-                                      Spacer(Modifier.height(4.dp))
-                                      OutlinedButton(
-                                          onClick = onLogoutPremium,
-                                          modifier = Modifier.height(30.dp),
-                                          shape = RoundedCornerShape(7.dp)
-                                      ) {
-                                          Text("退出正版账户", fontSize = 10.sp)
-                                      }
-                                  } else {
-                                      Text("尚未登录 Microsoft 正版账户。", fontSize = 10.sp, color = WarnGold)
-                                      Text("请左侧获取设备码并完成验证。", fontSize = 9.sp, color = TextDim)
-                                  }
-                              } else {
-                                  CompactStatusRow("离线玩家", offlineName.ifBlank { "Steve" })
-                                  Text("UUID", fontSize = 8.sp, color = TextDim)
-                                  Text(
-                                      offlineUuid(offlineName.ifBlank { "Steve" }),
-                                      fontFamily = FontFamily.Monospace,
-                                      fontSize = 9.sp,
-                                      color = MossGreen
-                                  )
-                                  Spacer(Modifier.height(4.dp))
-                                  Text("离线 UUID 仅用于本地区分存档，非正版授权。", fontSize = 8.sp, color = TextDim)
-                              }
-                          }
-                      }
-                  }
-              }
-          }
-
-          @Composable
-          private fun LandscapeSettings(
-              memoryMb: Int,
-              onMemoryChange: (Int) -> Unit,
-              jreUrl: String,
-              onJreUrlChange: (String) -> Unit
-          ) {
-              Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                  Text("启动设置", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
-
-                  Row(
-                      modifier = Modifier.fillMaxWidth().weight(1f),
-                      horizontalArrangement = Arrangement.spacedBy(8.dp)
-                  ) {
-                      ElevatedCard(
-                          modifier = Modifier.weight(1f).fillMaxHeight(),
-                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
-                      ) {
-                          Column(
-                              modifier = Modifier
-                                  .fillMaxSize()
-                                  .padding(10.dp)
-                                  .verticalScroll(rememberScrollState()),
-                              verticalArrangement = Arrangement.spacedBy(6.dp)
-                          ) {
-                              Text("内存分配", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                              Text("${memoryMb} MB", fontSize = 18.sp, color = MossGreen, fontWeight = FontWeight.Bold)
-                              Slider(
-                                  value = memoryMb.toFloat(),
-                                  onValueChange = { onMemoryChange((it.toInt() / 256).coerceAtLeast(2) * 256) },
-                                  valueRange = 512f..8192f,
-                                  steps = 29
-                              )
-                              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                  Text("512 MB", fontSize = 8.sp, color = TextDim)
-                                  Text("8192 MB", fontSize = 8.sp, color = TextDim)
-                              }
-                              Text("4G 机型建议 1024~2048MB，6G 以上可选 2048~4096MB。", fontSize = 8.sp, color = TextDim)
-                          }
-                      }
-
-                      ElevatedCard(
-                          modifier = Modifier.weight(1f).fillMaxHeight(),
-                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
-                      ) {
-                          Column(
-                              modifier = Modifier
-                                  .fillMaxSize()
-                                  .padding(10.dp)
-                                  .verticalScroll(rememberScrollState()),
-                              verticalArrangement = Arrangement.spacedBy(6.dp)
-                          ) {
-                              Text("JRE 与引擎", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                              HorizontalDivider(color = BorderDark)
-                              Text("Android ARM64 OpenJDK 地址 (.tar.xz)", fontSize = 10.sp, fontWeight = FontWeight.Medium)
-                              OutlinedTextField(
-                                  value = jreUrl,
-                                  onValueChange = onJreUrlChange,
-                                  modifier = Modifier.fillMaxWidth(),
-                                  singleLine = true,
-                                  label = { Text("JRE tar.xz URL", fontSize = 10.sp) }
-                              )
-                              Text(
-                                  "使用可在 Android Bionic 上运行的 ARM64 开源 OpenJDK 压缩包，并遵守其许可证。本应用不内置盗版游戏资源。",
-                                  fontSize = 8.sp,
-                                  color = TextDim,
-                                  lineHeight = 12.sp
-                              )
-                              Text(
-                                  "MCL 0.1.0：内置原创 NDK/JNI 桥，可真实创建 JVM、运行 JVM 自检并调用 MC 主类。图形渲染桥将在 0.2.0 自研接入。",
-                                  fontSize = 8.sp,
-                                  color = TextDim,
-                                  lineHeight = 12.sp
-                              )
-                          }
-                      }
-                  }
-              }
-          }
-
-          @Composable
-          private fun CompactInfoBox(label: String, value: String, modifier: Modifier = Modifier) {
-              Column(
-                  modifier = modifier
-                      .background(BorderDark, RoundedCornerShape(7.dp))
-                      .padding(horizontal = 8.dp, vertical = 5.dp)
-              ) {
-                  Text(label, fontSize = 8.sp, color = TextDim)
-                  Text(
-                      value,
-                      fontSize = 12.sp,
-                      fontWeight = FontWeight.SemiBold,
-                      color = Color.White,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis
-                  )
-              }
-          }
-
-          @Composable
-          private fun CompactStatusRow(label: String, value: String) {
-              Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  verticalAlignment = Alignment.CenterVertically
-              ) {
-                  Text(label, fontSize = 9.sp, color = TextDim)
-                  Text(
-                      value,
-                      fontSize = 9.sp,
-                      color = Color(0xFFD0D0E0),
-                      fontFamily = FontFamily.Monospace,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis
-                  )
-              }
-          }
-
-          @Composable
-          private fun LandscapeVersions(
-              versions: List<McVersion>,
-              selected: McVersion,
-              loading: Boolean,
-              error: String?,
-              filter: String,
-              onFilterChange: (String) -> Unit,
-              onRefresh: () -> Unit,
-              onSelect: (McVersion) -> Unit
-          ) {
-              val filtered = remember(versions, filter) {
-                  when (filter) {
-                      "release" -> versions.filter { it.type == "release" }
-                      "snapshot" -> versions.filter { it.type == "snapshot" }
-                      "old" -> versions.filter { it.type.startsWith("old") }
-                      else -> versions
-                  }
-              }
-
-              Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                  Row(
-                      modifier = Modifier.fillMaxWidth(),
-                      horizontalArrangement = Arrangement.SpaceBetween,
-                      verticalAlignment = Alignment.CenterVertically
-                  ) {
-                      Column {
-                          Text("版本管理", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                          Text(
-                              if (loading) "正在从 Mojang 拉取最新清单..."
-                              else "Mojang 在线清单 · 共 ${versions.size} 个 · 当前显示 ${filtered.size} 个",
-                              fontSize = 9.sp,
-                              color = TextDim
-                          )
-                      }
-                      AssistChip(
-                          onClick = onRefresh,
-                          label = { Text(if (loading) "同步中..." else "刷新", fontSize = 9.sp) },
-                          leadingIcon = { Icon(Icons.Default.Refresh, null, Modifier.size(13.dp)) },
-                          modifier = Modifier.height(28.dp)
-                      )
-                  }
-
-                  Row(
-                      modifier = Modifier.fillMaxWidth(),
-                      horizontalArrangement = Arrangement.spacedBy(5.dp),
-                      verticalAlignment = Alignment.CenterVertically
-                  ) {
-                      FilterChip(
-                          selected = filter == "all",
-                          onClick = { onFilterChange("all") },
-                          label = { Text("全部(${versions.size})", fontSize = 9.sp) },
-                          modifier = Modifier.height(26.dp)
-                      )
-                      FilterChip(
-                          selected = filter == "release",
-                          onClick = { onFilterChange("release") },
-                          label = { Text("正式版", fontSize = 9.sp) },
-                          modifier = Modifier.height(26.dp)
-                      )
-                      FilterChip(
-                          selected = filter == "snapshot",
-                          onClick = { onFilterChange("snapshot") },
-                          label = { Text("快照", fontSize = 9.sp) },
-                          modifier = Modifier.height(26.dp)
-                      )
-                      FilterChip(
-                          selected = filter == "old",
-                          onClick = { onFilterChange("old") },
-                          label = { Text("远古", fontSize = 9.sp) },
-                          modifier = Modifier.height(26.dp)
-                      )
-                  }
-
-                  if (loading) {
-                      LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
-                  }
-
-                  if (error != null) {
-                      Text("提示：$error", fontSize = 8.sp, color = WarnGold)
-                  }
-
-                  Row(
-                      modifier = Modifier.fillMaxSize(),
-                      horizontalArrangement = Arrangement.spacedBy(8.dp)
-                  ) {
-                      LazyColumn(
-                          modifier = Modifier
-                              .weight(1.2f)
-                              .fillMaxHeight(),
-                          verticalArrangement = Arrangement.spacedBy(4.dp)
-                      ) {
-                          items(filtered) { v ->
-                              val active = v.id == selected.id
-                              ElevatedCard(
-                                  modifier = Modifier
-                                      .fillMaxWidth()
-                                      .clickable { onSelect(v) },
-                                  colors = CardDefaults.elevatedCardColors(
-                                      containerColor = if (active) Color(0xFF263D1E) else CardDark
-                                  )
-                              ) {
-                                  Row(
-                                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                      verticalAlignment = Alignment.CenterVertically
-                                  ) {
-                                      Column(Modifier.weight(1f)) {
-                                          Text(v.id, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
-                                          Text(
-                                              "${typeLabel(v.type)} · ${v.releaseTime.take(10).ifBlank { "未知时间" }}",
-                                              fontSize = 8.sp,
-                                              color = TextDim
-                                          )
-                                      }
-                                      if (active) {
-                                          Icon(Icons.Default.CheckCircle, null, tint = MossGreen, modifier = Modifier.size(14.dp))
-                                      }
-                                  }
-                              }
-                          }
-                      }
-
-                      ElevatedCard(
-                          modifier = Modifier
-                              .weight(0.8f)
-                              .fillMaxHeight(),
-                          colors = CardDefaults.elevatedCardColors(containerColor = CardDark)
-                      ) {
-                          Column(
-                              modifier = Modifier
-                                  .fillMaxSize()
-                                  .padding(8.dp)
-                                  .verticalScroll(rememberScrollState()),
-                              verticalArrangement = Arrangement.spacedBy(4.dp)
-                          ) {
-                              Text("当前选中版本", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                              HorizontalDivider(color = BorderDark)
-                              CompactStatusRow("版本号", selected.id)
-                              CompactStatusRow("类型", typeLabel(selected.type))
-                              CompactStatusRow("发布时间", selected.releaseTime.replace("T", " ").take(16).ifBlank { "未知" })
-                              CompactStatusRow("来源", if (selected.url.isNotBlank()) "Mojang 官方" else "离线回退")
-                              Button(
-                                  onClick = { onSelect(selected) },
-                                  modifier = Modifier.fillMaxWidth().height(32.dp),
-                                  shape = RoundedCornerShape(7.dp),
-                                  colors = ButtonDefaults.buttonColors(containerColor = MossGreen),
-                                  contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                              ) {
-                                  Text("使用此版本", fontSize = 11.sp)
-                              }
-                          }
-                      }
-                  }
-              }
-          }
-          EOF
-
-      - name: Build Debug APK
-        run: gradle :app:assembleDebug --stacktrace
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: mcl-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+                              selected
